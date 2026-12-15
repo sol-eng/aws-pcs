@@ -7,38 +7,41 @@ An AWS Parallel Computing Service (PCS) cluster with Posit Workbench, Amazon DCV
 ```
                                  +---------------------------+
                                  |      AWS PCS Cluster      |
-                                 |   (Managed Slurm 25.11)  |
+                                 |   (Managed Slurm 25.11)   |
                                  +-------------+-------------+
                                                |
-                  +----------------------------+----------------------------+
-                  |                                                         |
-    +-------------+-------------+                         +----------------+----------------+
-    |   Login Node Group (2x)   |                         |   Compute Node Group (0-10x)    |
-    |       t3.large            |                         |         t3.xlarge               |
-    |   - Posit Workbench :8787 |                         |   - R 4.6.0                     |
-    |   - Amazon DCV :8443      |                         |   - Squashfs session mount      |
-    |   - R 4.6.0               |                         |   - Fully dynamic (scales to 0) |
-    |   - XFCE desktop          |                         |   - Test users (posit001-005)   |
-    |   - Test users (posit001) |                         |                                 |
-    +-------------+-------------+                         +----------------+----------------+
-                  |                                                         |
-                  +----------------------------+----------------------------+
+        +--------------------------------------+--------------------------------------+
+        |                                      |                                      |
++-------+---------------+      +---------------+---------------+      +---------------+---------------+
+| Login Node Group (2x) |      | Compute Node Group (0-10x)    |      | GPU Node Group (0-2x)         |
+|     t3.large          |      |     m7a.xlarge                |      |     g4dn.xlarge (1x T4)       |
+| - Posit Workbench     |      | - queue "compute" (default)   |      | - queue "gpu"                 |
+|   :8787               |      | - R 4.6.0                     |      | - R 4.6.0, CUDA + OpenCL      |
+| - Amazon DCV :8443    |      | - Squashfs session mount      |      | - Squashfs session mount      |
+| - R 4.6.0, XFCE       |      | - Dynamic (scales to 0)       |      | - Dynamic (scales to 0)       |
+| - Test users          |      | - Test users (posit001-005)   |      | - Test users (posit001-005)   |
+|   (posit001-005)      |      |                               |      |                               |
++-------+---------------+      +---------------+---------------+      +---------------+---------------+
+        |                                      |                                      |
+        +--------------------------------------+--------------------------------------+
                                                |
                               +----------------+----------------+
                               |          Shared EFS             |
-                              |   /home  (user directories)    |
-                              |   /opt/shared (shared software) |
+                              |   /home  (user directories)     |
+                              |   /opt/shared (shared software, |
+                              |    squashfs, config, scripts)   |
                               +---------------------------------+
 
     +------------------+          +------------------+          +------------------+
     |   NLB (optional) |          |   RDS PostgreSQL |          |  S3 Config       |
     |   :22  TCP->22   |          |   db.t4g.micro   |          |  Bucket          |
-    |   :443 TLS->8787 |          |   Port 5432      |          |  (PWB configs)   |
-    |   :8443 TCP->8443|          |   Encrypted      |          +------------------+
-    |   Source IP      |          |   pwb + pwb_audit|
-    |    stickiness    |          |                  |          +------------------+
-    |   Internal       |          |                  |          |  Lambda + EB     |
-    +------------------+          +------------------+          |  (NLB target     |
+    |   :443 TLS->8787 |          |   Port 5432      |          |  (PWB configs +  |
+    |   :8443 TCP->8443|          |   Encrypted      |          |   scripts/)      |
+    |   Source IP      |          |   pwb + pwb_audit|          +------------------+
+    |    stickiness    |          |                  |
+    |   Internal       |          |                  |          +------------------+
+    +------------------+          +------------------+          |  Lambda + EB     |
+                                                                |  (NLB target     |
                                                                 |   registration)  |
                                                                 +------------------+
 ```
@@ -50,14 +53,15 @@ Deployed in this order:
 | # | Stack | Template | Description |
 |---|-------|----------|-------------|
 | 1 | `<name>-rds` | `rds.yaml` | RDS PostgreSQL instance with empty SG (ingress added by PCS stack) |
-| 2 | `<name>` | `pcs-cluster.yaml` | Core infrastructure: VPC/SG (optional), EFS, IAM, PCS cluster, login & compute node groups, queues, NLB + Lambda target registration (optional), RDS SG ingress |
+| 2 | `<name>` | `pcs-cluster.yaml` | Core infrastructure: VPC/SG (optional), EFS, IAM, PCS cluster, login, compute & GPU node groups, queues, NLB + Lambda target registration (optional), RDS SG ingress |
 
 ## Prerequisites
 
 - AWS CLI configured with credentials
 - An existing VPC with 2 subnets in different AZs
-- S3 bucket with Posit Workbench config files (optional)
+- S3 bucket with Posit Workbench config files. Effectively required: `run.sh` uploads `scripts/` to it and login nodes fetch their helper scripts from it at boot
 - ACM certificate (optional, for NLB with TLS)
+- Permission to create a staging S3 bucket for `pcs-cluster.yaml` (it exceeds the 51,200-byte inline template limit), or an existing one in the target region via `CFN_BUCKET`
 - Posit Workbench license key
 
 ## Deployment
@@ -82,8 +86,10 @@ Deployed in this order:
 | `STACK_NAME` | No | Defaults to `hpc-cluster`. Used as prefix for all stack and resource names |
 | `SECURITY_GROUP_ID` | No | Existing SG (created if omitted, must allow self-ingress) |
 | `CERTIFICATE_ARN` | No | ACM cert ARN to enable NLB with TLS termination |
-| `CONFIG_BUCKET` | No | S3 bucket name for Posit Workbench config files |
-| `CONFIG_PREFIX` | No | S3 key prefix for configs (default: `config/rstudio`) |
+| `CONFIG_BUCKET` | Yes (in practice) | S3 bucket holding the Posit Workbench config files. `run.sh` also uploads `scripts/` to `s3://$CONFIG_BUCKET/pcs-scripts/<cluster-name>/`, which login nodes fetch at boot. Without it the squashfs build fails and the Slurm CLI filter is not enabled |
+| `CONFIG_PREFIX` | No | S3 key prefix for configs (`run.sh` sets `config/rstudio`; the template's own default is `rstudio/config`) |
+| `MAX_GPU_NODES` | No | Max GPU nodes in the `gpu` queue (default 2) |
+| `CFN_BUCKET` | No | S3 bucket **in `AWS_REGION`** used to stage `pcs-cluster.yaml`. Defaults to `cfn-templates-<account>-<region>`, created if missing. `CONFIG_BUCKET` can't be reused unless it is in the same region |
 
 ## Stack Details
 
@@ -91,7 +97,7 @@ Deployed in this order:
 
 PostgreSQL 18.4 on `db.t4g.micro`. Storage encrypted, single-AZ, not publicly accessible. Deploys with an empty security group — the PCS stack adds the ingress rule allowing access from PCS nodes on port 5432. The first login node creates the `pwb_audit` database at boot.
 
-Instance identifier: `<stack-name>-postgres` (e.g., `michael-rds-postgres`).
+Instance identifier: `<rds-stack-name>-postgres`, i.e. `<name>-rds-postgres` (e.g., `michael99-rds-postgres`).
 
 ### pcs-cluster.yaml
 
@@ -105,22 +111,32 @@ Instance identifier: `<stack-name>-postgres` (e.g., `michael-rds-postgres`).
 - `/home` - user home directories
 - `/opt/shared` - shared software, config, squashfs images
 
-**IAM**: Node role with `pcs:RegisterComputeNodeGroupInstance`, EC2 permissions, SSM managed policy, and S3 read access to the config bucket. Instance profile path `/aws-pcs/`.
+**IAM**: Node role with `pcs:RegisterComputeNodeGroupInstance`, EC2 permissions (including `DescribeInstances`, used by the prune timer), `elasticloadbalancing:DescribeLoadBalancers`, SSM managed policy, and S3 read access to the config bucket. Instance profile path `/aws-pcs/`.
 
-**PCS Cluster**: Managed Slurm 25.11 controller (SMALL size: 32 nodes max, 256 jobs max).
+**PCS Cluster**: Managed Slurm 25.11 controller (SMALL size: 32 nodes max, 256 jobs max). Slurm settings:
+- `SelectTypeParameters=CR_CPU_Memory` (CPUs and memory are consumable) and `DefMemPerCPU=3700`
+- Accounting in `STANDARD` mode (PCS-managed DB, retention via `AccountingPurgeDays`, default 90)
+- `CliFilterPlugins=cli_filter/lua` with `scripts/cli_filter.lua` (only when `ConfigBucket` is set): jobs requesting GPUs (`--gres=gpu…`, `--gpus*`, `--tres-per-task`) are routed to the `gpu` partition automatically
+- Queues: `compute` (default partition) and `gpu`
 
-**Login Nodes** (2x static):
+**Login Nodes** (2x static, t3.large):
 - Posit Workbench on port 8787
 - Amazon DCV (XFCE desktop) on port 8443
-- First node syncs S3 config to EFS, generates crypto keys, creates `pwb_audit` DB, builds squashfs image (multi-platform session tarball + `pwb-platform-shims` dispatch wrappers)
-- All nodes copy config from EFS to `/etc/rstudio/`, generate `database.conf` and `audit-database.conf`
-- Systemd drop-in ensures `rstudio-launcher` sources Slurm environment
-- PWB license activation and service restart
+- Helper scripts (`scripts/`) are fetched from S3 at boot (PCS rejects user data of 13384 bytes or more, so logic lives there rather than inline)
+- All nodes copy `cli_filter.lua` from S3 to `/opt/shared/slurm/` (atomically, since every `sbatch`/`srun` fails if it is missing)
+- The squashfs image is built by `scripts/build-session-squashfs` in a background systemd unit (`pwb-build-squashfs`, log `/var/log/pcs-squashfs-build.log`), started early in boot, with a lock on EFS so only one node builds. It streams the multi-platform session tarball and runs `pwb-platform-shims` to add `bin/<name>` dispatch wrappers
+- First node syncs S3 config to EFS, generates crypto keys and creates the `pwb_audit` DB
+- All nodes re-copy config from S3 to EFS at every boot, then to `/etc/rstudio/`, and generate `database.conf` (with `pool-size=8`) and `audit-database.conf`
+- Systemd drop-ins on `rstudio-launcher` and `rstudio-server`: the launcher sources the Slurm environment, both restart automatically (PCS configures Slurm only after UserData finishes), and both wait for the squashfs image before starting, so Workbench stays unhealthy on the NLB until the image exists
+- PWB license activation and service start
+- `pwb-prune-nodes.timer` (2 minutes after boot, then every 10) removes Workbench nodes of replaced login nodes from the shared database
 - Test users posit001–posit005 provisioned
 
-**Compute Nodes** (0-10x dynamic): Scale with Slurm job demand. Mount squashfs session components from EFS. Wait for the image to be built by a login node before mounting. Test users provisioned.
+**Compute Nodes** (0-10x dynamic, m7a.xlarge): Scale with Slurm job demand. PCS disables SMT, so each node has 4 Slurm CPUs; `RealMemory=14800`. Mount squashfs session components from EFS, waiting for the image to be built by a login node first. R and test users provisioned.
 
-**NLB** (conditional on `CertificateArn`): Internal Network Load Balancer with TCP:22 passthrough, TLS:443 terminating to port 8787, and TCP:8443 passthrough for DCV. Source IP stickiness on all target groups ensures users always reach the same login node (required for DCV sessions which are node-local). HTTPS health check on port 8787 expects HTTP 302.
+**GPU Nodes** (0-`MaxGpuNodes` dynamic, g4dn.xlarge, default max 2): Same bootstrap as compute nodes, in the `gpu` queue (node group `gpu-nodes-g4dn`, log `/var/log/pcs-gpu-init.log`). One NVIDIA T4 each, 2 Slurm CPUs, `RealMemory=14800`. The NVIDIA driver and CUDA come from the base AMI; the bootstrap adds the OpenCL ICD loader and `clinfo` and puts CUDA on `PATH`. Request a GPU with `--gres=gpu:1`; the CLI filter picks the `gpu` partition. Workbench exposes it through `enable-gpus=1` and a `[gpu]` resource profile.
+
+**NLB** (conditional on `CertificateArn`): Internal Network Load Balancer with TCP:22 passthrough, TLS:443 terminating to port 8787, and TCP:8443 passthrough for DCV. Source IP stickiness on all target groups ensures users always reach the same login node (required for DCV sessions which are node-local). HTTP health check on port 8787 expects a 302.
 
 **Lambda target registration** (conditional on `CertificateArn`): Python 3.12 Lambda triggered by EC2 instance state-change events (running/stopped/terminated). Discovers login nodes by PCS tags and syncs their IPs with NLB target groups (SSH:22, HTTPS:8787, DCV:8443). Also runs once at deploy time via a CloudFormation Custom Resource.
 
@@ -135,14 +151,17 @@ Posit Workbench config files are managed via S3:
 1. Upload config files to `s3://<CONFIG_BUCKET>/<CONFIG_PREFIX>/`
 2. First login node syncs them to `/opt/shared/rstudio/config/` on EFS
 3. First login node also generates `secure-cookie-key` and `launcher.pem`/`launcher.pub`
-4. All login nodes copy from EFS to `/etc/rstudio/` at boot
+4. Every login node re-copies S3 to EFS at boot (never deleting the generated keys), then copies EFS to `/etc/rstudio/`
 5. `database.conf` and `audit-database.conf` are generated dynamically from RDS parameters
+6. `launcher-sessions-callback-address` in `rserver.conf` is rewritten to the NLB DNS name when an NLB exists
 
-To update configs: update the S3 files and redeploy (or manually trigger on a running node).
+Config changes reach replaced login nodes automatically. Running nodes are not refreshed: update the S3 files, then replace the nodes or re-run the copy by hand.
+
+Helper scripts are separate: `run.sh` uploads `scripts/` to `s3://<CONFIG_BUCKET>/pcs-scripts/<cluster-name>/` on every deploy, and login nodes download them at boot.
 
 ## Test Users
 
-Five test users are provisioned on all nodes (login + compute):
+Five test users are provisioned on all nodes (login, compute and GPU):
 
 | User | UID | Password |
 |------|-----|----------|

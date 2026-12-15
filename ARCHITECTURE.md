@@ -28,8 +28,8 @@ Detailed architecture of the AWS PCS HPC environment including all CloudFormatio
 │  │                                             │  │                                             │   │
 │  │  ┌─────────────────────┐                    │  │                    ┌─────────────────────┐  │   │
 │  │  │  Compute Nodes      │                    │  │                    │  Compute Nodes      │  │   │
-│  │  │  (0-5x dynamic)     │                    │  │                    │  (0-5x dynamic)     │  │   │
-│  │  │  t3.xlarge          │                    │  │                    │  t3.xlarge          │  │   │
+│  │  │  (0-10x dynamic)    │                    │  │                    │  (0-10x dynamic)    │  │   │
+│  │  │  m7a.xlarge         │                    │  │                    │  m7a.xlarge         │  │   │
 │  │  └─────────────────────┘                    │  │                    └─────────────────────┘  │   │
 │  │                                             │  │                                             │   │
 │  │  ┌───────────────────────────────────────┐  │  │  ┌───────────────────────────────────────┐  │   │
@@ -57,6 +57,8 @@ Detailed architecture of the AWS PCS HPC environment including all CloudFormatio
 │  └────────────────────────────────────────────────────────────────────────────────────────────┘      │
 │                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+GPU nodes (0-`MaxGpuNodes`, default 2, g4dn.xlarge, queue `gpu`) are launched into the same two subnets as compute nodes and are not drawn above.
 
 External Services (conditional on CertificateArn — deployed within pcs-cluster.yaml):
 ┌──────────────────┐   ┌──────────────────┐   ┌──────────────────────────────────────────┐
@@ -112,6 +114,7 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 | `CreateSecurityGroup` | `ExistingSecurityGroupId` is empty | Creates PCS security group |
 | `CreateNlb` | `CertificateArn` is set | Creates NLB, target groups, listeners, health check ingress, Lambda target registration |
 | `HasRds` | `RdsSecurityGroupId` is set | Creates port 5432 ingress on RDS SG |
+| `HasConfigBucket` | `ConfigBucket` is set | Enables the Slurm CLI filter cluster settings |
 
 #### Resources
 
@@ -139,11 +142,14 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 | `PcsNodeRole` | `AWS::IAM::Role` | — | EC2 + PCS + S3 permissions |
 | `PcsInstanceProfile` | `AWS::IAM::InstanceProfile` | — | Path: /aws-pcs/ |
 | `LoginLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | t3.large, UserData |
-| `ComputeLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | t3.xlarge, UserData |
-| `PcsCluster` | `AWS::PCS::Cluster` | — | Slurm 25.11, SMALL |
+| `ComputeLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | m7a.xlarge, UserData |
+| `GpuLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | g4dn.xlarge, compute UserData + OpenCL/CUDA setup |
+| `PcsCluster` | `AWS::PCS::Cluster` | — | Slurm 25.11, SMALL, CR_CPU_Memory, accounting, CLI filter |
 | `LoginNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | 2x static, both subnets |
-| `ComputeNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | 0-10x dynamic |
-| `ComputeQueue` | `AWS::PCS::Queue` | — | Slurm queue for compute nodes |
+| `ComputeNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `compute-nodes-m7a`, 0-`MaxComputeNodes` (default 10) dynamic, RealMemory 14800 |
+| `GpuNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `gpu-nodes-g4dn`, 0-`MaxGpuNodes` (default 2) dynamic, RealMemory 14800 |
+| `ComputeQueue` | `AWS::PCS::Queue` | — | `compute` queue, default partition |
+| `GpuQueue` | `AWS::PCS::Queue` | — | `gpu` queue (jobs are routed here by the CLI filter) |
 | `NetworkLoadBalancer` | `AWS::ElasticLoadBalancingV2::LoadBalancer` | CreateNlb | Internal NLB, both subnets |
 | `SshTargetGroup` | `AWS::ElasticLoadBalancingV2::TargetGroup` | CreateNlb | IP type, port 22, TCP health, source_ip sticky |
 | `HttpsTargetGroup` | `AWS::ElasticLoadBalancingV2::TargetGroup` | CreateNlb | IP type, port 8787, HTTP health (302), source_ip sticky |
@@ -160,15 +166,17 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 #### Key Dependencies
 
 - `PcsCluster` → `DependsOn: SecurityGroupSelfIngress` (SG rule must exist before PCS validates)
-- `LoginNodeGroup` / `ComputeNodeGroup` → implicitly depend on `PcsCluster`
+- `LoginNodeGroup` / `ComputeNodeGroup` / `GpuNodeGroup` → implicitly depend on `PcsCluster`
 - `EfsMountTarget1/2` → must exist before nodes boot (UserData mounts EFS)
 
 #### Outputs
 
 | Output | Usage |
 |--------|-------|
-| `ClusterId` | PCS Cluster ID |
+| `ClusterId`, `ClusterArn` | PCS cluster identifiers |
+| `VpcId`, `SubnetId1`, `SubnetId2` | Networking in use |
 | `SecurityGroupId` | Reference |
+| `EfsFileSystemId` | Shared filesystem |
 | `NlbDnsName` | User access endpoint (conditional) |
 
 ---
@@ -177,7 +185,7 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 
 ### PCS Cluster Security Group
 
-Attached to all PCS nodes (login + compute).
+Attached to all PCS nodes (login, compute and GPU).
 
 | Rule | Protocol | Port | Source/Dest | Purpose |
 |------|----------|------|-------------|---------|
@@ -222,11 +230,12 @@ Login Nodes
     │
     ├──── :5432 (TCP) ──────→ RDS PostgreSQL (pwb, pwb_audit databases)
     ├──── :2049 (NFS) ──────→ EFS (/home, /opt/shared)
-    ├──── :443 (HTTPS) ─────→ S3 (config sync, first boot only)
+    ├──── :443 (HTTPS) ─────→ S3 (scripts/ and config files at every boot)
+    ├──── :443 (HTTPS) ─────→ S3 (session tarball download, first node only)
     ├──── Slurm protocol ───→ PCS Cluster head node (job scheduling)
     └──── Slurm protocol ───→ Compute Nodes (via SG self-ingress)
 
-Compute Nodes
+Compute and GPU Nodes
     │
     ├──── :2049 (NFS) ──────→ EFS (/home, /opt/shared)
     └──── Slurm protocol ───→ PCS Cluster head node (job scheduling)
@@ -270,9 +279,11 @@ EventBridge (conditional — part of pcs-cluster.yaml)
                               • Lambda + EventBridge (target registration)
                               • VPC CIDR health check ingress rules
 
-  run.sh extracts:
-  • RDS outputs via `describe-stacks`
-  • VPC_CIDR via `describe-vpcs`
+  run.sh also:
+  • extracts RDS outputs via `describe-stacks`
+  • looks up VPC_CIDR via `describe-vpcs`
+  • uploads scripts/ to s3://<CONFIG_BUCKET>/pcs-scripts/<cluster-name>/
+  • stages pcs-cluster.yaml in CFN_BUCKET (template exceeds the inline size limit)
 ```
 
 ---
@@ -290,35 +301,45 @@ EventBridge (conditional — part of pcs-cluster.yaml)
   4. Mount EFS root → create /home, /opt-shared dirs → unmount
   5. Mount /home and /opt/shared from EFS subdirs
   6. Add to /etc/fstab
-  7. Install R 4.6.0
-  8. Install Posit Workbench
-  9. Create systemd drop-in for rstudio-launcher (sources slurm.sh)
+  7. Copy cli_filter.lua from S3 to /opt/shared/slurm/ (atomic replace)
+  8. Fetch build-session-squashfs + pwb-platform-shims from S3 and start the
+     squashfs build in the background (systemd unit pwb-build-squashfs)
+  9. Install R 4.6.0
+ 10. Install Posit Workbench
+ 11. Create systemd drop-ins for rstudio-launcher (sources slurm.sh) and for
+     rstudio-launcher + rstudio-server (Restart=always, wait for the squashfs image)
 
   ┌─── S3 Sync Lock (mkdir /opt/shared/.s3-sync-lock) ─── FIRST NODE ONLY ───┐
-  │ 10. aws s3 sync config to /opt/shared/rstudio/config/                     │
-  │ 11. Generate secure-cookie-key (uuidgen)                                  │
-  │ 12. Generate launcher.pem + launcher.pub (openssl RSA 2048)               │
-  │ 13. Create pwb_audit database on RDS (psql)                               │
-  │ 14. touch /opt/shared/.s3-sync-complete                                   │
+  │ 12. aws s3 sync config to /opt/shared/rstudio/config/                     │
+  │ 13. Generate secure-cookie-key (uuidgen)                                  │
+  │ 14. Generate launcher.pem + launcher.pub (openssl RSA 2048)               │
+  │ 15. Create pwb_audit database on RDS (psql)                               │
+  │ 16. touch /opt/shared/.s3-sync-complete                                   │
   └───── Other nodes: wait for .s3-sync-complete ─────────────────────────────┘
 
-  15. Provision test users (posit001-005, UID 2001-2005)
-  16. Copy /opt/shared/rstudio/config/* → /etc/rstudio/
-  17. Generate database.conf and audit-database.conf
+ 17. Provision test users (posit001-005, UID 2001-2005)
+ 18. Re-copy config from S3 to EFS (every node, never deletes generated keys)
+ 19. Copy /opt/shared/rstudio/config/* → /etc/rstudio/
+ 20. Generate database.conf (pool-size=8) and audit-database.conf
+ 21. Set launcher-sessions-callback-address to the NLB DNS name (retries up to 12x)
+ 22. Install XFCE desktop (xfce4, xfce4-goodies, dbus-x11), make it the default session
+ 23. Install Amazon DCV (server + web-viewer + xdcv)
+ 24. Configure DCV (dcv.conf: port 8443, system auth, virtual sessions)
+ 25. systemctl enable/start dcvserver
+ 26. Create per-user DCV sessions (posit001–posit005, each owns their named session)
+ 27. Activate PWB license
+ 28. Stop, clean logs, then `systemctl start --no-block` rstudio-launcher and rstudio-server
+     (the launcher can't start until PCS configures Slurm after UserData finishes)
+ 29. Install pwb-prune-nodes and enable pwb-prune-nodes.timer
+     (2 min after boot, then every 10 min)
 
+  Background, started at step 8 (log /var/log/pcs-squashfs-build.log):
   ┌─── Squashfs Lock (mkdir /opt/shared/.squashfs-lock) ── FIRST NODE ONLY ───┐
-  │ 18. Download rsp-session tarball                                           │
-  │ 19. Extract and mksquashfs → .sqsh file on EFS                            │
-  │ 20. touch /opt/shared/.squashfs-complete                                   │
-  └───── Other nodes: wait for .squashfs-complete ────────────────────────────┘
-
-  21. Install XFCE desktop (xfce4, xfce4-goodies, dbus-x11)
-  22. Install Amazon DCV (server + web-viewer + xdcv)
-  23. Configure DCV (dcv.conf: port 8443, system auth, virtual sessions)
-  24. systemctl enable/start dcvserver
-  25. Create per-user DCV sessions (posit001–posit005, each owns their named session)
-  26. Activate PWB license
-  27. Restart rstudio-launcher and rstudio-server
+  │ a. Stream rsp-session-multi tarball (curl | tar, up to 3 attempts)        │
+  │ b. Install squashfs-tools, run pwb-platform-shims on bin/                 │
+  │ c. mksquashfs (zstd level 1) → rsw-session-multi-<ver>.sqsh.tmp           │
+  │ d. mv into place (the image file's existence means "done")                │
+  └───── Other nodes: wait for the image; stale lock reclaimed after 30 min ──┘
 ```
 
 ---
@@ -339,8 +360,17 @@ EventBridge (conditional — part of pcs-cluster.yaml)
   7. Install R 4.6.0
   8. Provision test users (posit001-005, UID 2001-2005)
   9. Wait for squashfs image on EFS (polling loop)
-  10. Mount squashfs at /usr/lib/rstudio-server (ro,loop)
-  11. Add to /etc/fstab
+ 10. Mount squashfs at /usr/lib/rstudio-server (ro,loop)
+ 11. Add to /etc/fstab
+ 12. Install session system dependencies (libcurl, libssl, libpq5, rrdtool, libxml2)
+```
+
+GPU nodes (log `/var/log/pcs-gpu-init.log`) run the same steps, plus:
+
+```
+ 13. Install OpenCL ICD loader and clinfo, register /etc/OpenCL/vendors/nvidia.icd
+ 14. Write /etc/profile.d/cuda.sh (CUDA on PATH / LD_LIBRARY_PATH)
+ 15. nvidia-smi sanity check (the driver and CUDA come from the base AMI)
 ```
 
 ---
@@ -354,14 +384,15 @@ EventBridge (conditional — part of pcs-cluster.yaml)
 | `pcs:RegisterComputeNodeGroupInstance` | `*` | PCS node registration |
 | `ec2:RunInstances` | `*` | PCS node management |
 | `ec2:CreateTags` | `*` | Tag created instances |
-| `ec2:DescribeInstances` | `*` | Instance discovery |
+| `ec2:DescribeInstances` | `*` | Instance discovery (also used by `pwb-prune-nodes` to find live login nodes) |
 | `ec2:DescribeInstanceStatus` | `*` | Status checks |
 | `ec2:TerminateInstances` | `*` | Scale-down |
 | `ec2:DescribeSubnets` | `*` | Networking |
 | `ec2:DescribeSecurityGroups` | `*` | SG lookups |
 | `ec2:DescribeLaunchTemplates` | `*` | LT access |
 | `ec2:DescribeLaunchTemplateVersions` | `*` | LT versions |
-| `s3:GetObject` | `arn:aws:s3:::<bucket>/*` | Config file download |
+| `elasticloadbalancing:DescribeLoadBalancers` | `*` | Login nodes look up the NLB DNS name |
+| `s3:GetObject` | `arn:aws:s3:::<bucket>/*` | Config file and `scripts/` download |
 | `s3:ListBucket` | `arn:aws:s3:::<bucket>` | Bucket listing |
 | SSM Managed Policy | — | Systems Manager access |
 
@@ -403,7 +434,9 @@ EFS Filesystem (encrypted, elastic throughput)
     ├── .s3-sync-lock       (transient, mkdir-based lock)
     ├── .s3-sync-complete   (flag file)
     ├── .squashfs-lock      (transient, mkdir-based lock)
-    ├── .squashfs-complete  (flag file)
+    ├── .squashfs-complete  (legacy flag file; the image itself is the "done" marker)
+    ├── slurm/
+    │   └── cli_filter.lua  (Slurm CLI filter, copied from S3 by login nodes)
     └── rstudio/
         ├── config/
         │   ├── (synced from S3)
@@ -411,9 +444,7 @@ EFS Filesystem (encrypted, elastic throughput)
         │   ├── launcher.pem       (generated, 0600)
         │   └── launcher.pub       (generated)
         └── session-components/
-            ├── downloads/
-            │   └── rsp-session-jammy-<version>-amd64.tar.gz
-            └── rsw-session-<version>.sqsh
+            └── rsw-session-multi-<version>.sqsh
 ```
 
 ---
@@ -428,7 +459,7 @@ S3: s3://<CONFIG_BUCKET>/<CONFIG_PREFIX>/
     ├── jupyter.conf (optional)
     └── ... (any PWB config files)
 
-         │  (aws s3 sync, first login node only)
+         │  (aws s3 sync, first login node only; aws s3 cp --recursive on every login node at every boot)
          ▼
 
 EFS: /opt/shared/rstudio/config/
@@ -445,3 +476,5 @@ Login Node: /etc/rstudio/
     ├── database.conf       (generated dynamically from RDS params)
     └── audit-database.conf (generated dynamically from RDS params)
 ```
+
+Helper scripts follow a separate path: `run.sh` uploads `scripts/` to `s3://<CONFIG_BUCKET>/pcs-scripts/<cluster-name>/`, and login nodes download `cli_filter.lua`, `build-session-squashfs`, `pwb-platform-shims` and `pwb-prune-nodes` at boot. They live outside the inline UserData because PCS rejects launch templates whose decoded user data is 13384 bytes or more.
