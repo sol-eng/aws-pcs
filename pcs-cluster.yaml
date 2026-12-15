@@ -49,6 +49,13 @@ Parameters:
     Type: String
     Default: "2026.05.1"
     Description: Short Posit Workbench version (e.g. 2026.05.1)
+  ComputeSessionVersion:
+    Type: String
+    Default: ""
+    Description: >-
+      Version of the session-components squashfs image (rsw-session-multi-<version>.sqsh) that
+      compute and GPU nodes mount at /usr/lib/rstudio-server. Empty means PwbVersion. Set it to
+      move compute nodes to a new image without touching the login nodes' launch template.
   ConfigBucket:
     Type: String
     Default: ""
@@ -747,7 +754,9 @@ Resources:
             done
 
             # Mount squashfs session components from shared EFS
-            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${PwbVersion}.sqsh
+            SESSION_VERSION='${ComputeSessionVersion}'
+            [ -n "${!SESSION_VERSION}" ] || SESSION_VERSION='${PwbVersion}'
+            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${!SESSION_VERSION}.sqsh
             echo "Waiting for squashfs image..."
             while [ ! -f "${!SQSH_FILE}" ]; do sleep 5; done
             rm -rf /usr/lib/rstudio-server
@@ -841,7 +850,9 @@ Resources:
             done
 
             # Mount squashfs session components from shared EFS
-            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${PwbVersion}.sqsh
+            SESSION_VERSION='${ComputeSessionVersion}'
+            [ -n "${!SESSION_VERSION}" ] || SESSION_VERSION='${PwbVersion}'
+            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${!SESSION_VERSION}.sqsh
             echo "Waiting for squashfs image..."
             while [ ! -f "${!SQSH_FILE}" ]; do sleep 5; done
             rm -rf /usr/lib/rstudio-server

@@ -82,6 +82,7 @@ Deployed in this order:
 | `PWB_LICENSE` | Yes | Posit Workbench license key |
 | `PWB_VERSION` | Yes | Full PWB version (e.g. `2026.05.1-225.pro10`) |
 | `PWB_VERSION_SHORT` | Yes | Short PWB version (e.g. `2026.05.1`) |
+| `COMPUTE_SESSION_VERSION` | No | Version of the `rsw-session-multi-<version>.sqsh` image that compute/GPU nodes mount (default: `PWB_VERSION`). Lets you move compute nodes to a new image without changing the login nodes |
 | `AWS_REGION` | No | Defaults to `us-east-1`. PCS available in: us-east-1, us-east-2, us-west-2, eu-central-1, eu-west-1, ap-northeast-1 |
 | `STACK_NAME` | No | Defaults to `hpc-cluster`. Used as prefix for all stack and resource names |
 | `SECURITY_GROUP_ID` | No | Existing SG (created if omitted, must allow self-ingress) |

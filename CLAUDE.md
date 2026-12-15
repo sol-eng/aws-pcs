@@ -24,6 +24,7 @@ Configuration is set via environment variables exported from `.env` next to `run
 - `CONFIG_PREFIX` — S3 key prefix within the bucket (default: `config/rstudio`)
 - `PWB_LICENSE` — Posit Workbench license key
 - `PWB_VERSION` / `PWB_VERSION_SHORT` — full and short PWB version strings
+- `COMPUTE_SESSION_VERSION` — optional; version of the squashfs image compute/GPU nodes mount (`ComputeSessionVersion` parameter, default empty = `PwbVersion`). Compute and GPU UserData resolve it at boot; the login UserData still uses `PwbVersion` only, so changing this parameter replaces no login nodes. Leave it unset in `.env` only if compute should follow `PWB_VERSION`: once set on a stack, a later `run.sh` without it keeps the stored value
 - `MAX_GPU_NODES` — optional; max GPU nodes in the `gpu` queue (default 2)
 - `CFN_BUCKET` — optional; S3 bucket **in `AWS_REGION`** for staging `pcs-cluster.yaml` (it exceeds the 51,200-byte inline template limit). Defaults to `cfn-templates-<account>-<region>`, created by `run.sh` if missing. `CONFIG_BUCKET` can't be reused unless it's in the same region: `deploy` builds the template URL from the regional S3 endpoint
 
