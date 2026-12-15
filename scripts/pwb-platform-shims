@@ -1,0 +1,65 @@
+#!/bin/sh
+# Create platform-dispatch wrappers in the bin/ dir of an extracted multi-platform
+# Workbench session tarball (rsp-session-multi-linux-*), run by build-session-squashfs
+# before mksquashfs.
+#
+# The multi-platform tarball keeps the distro-specific binaries in bin/<platform>/
+# (jammy, noble, resolute, rhel8, ...). Workbench expects them at bin/<name>, so each
+# wrapper asks bin/pwb-supervisor for the platform *at run time* and execs the real
+# binary. This is the same pattern upstream ships for bin/rserver-url, which is left
+# alone. exec keeps /proc/self/exe pointing at bin/<platform>/<name>.
+#
+# libnss_pwb.so is deliberately not handled: it is a glibc NSS module for Workbench user
+# provisioning (not used here), not something the session binaries load.
+#
+# Idempotent: re-running rewrites our own wrappers with identical content and never
+# touches a real (non-wrapper) file, so it is a no-op on a classic single-distro layout.
+#
+# Usage: pwb-platform-shims <session-root>/bin
+# Env:   PWB_PLATFORM  override platform detection (testing off-cluster)
+set -eu
+
+BIN_DIR="${1:?usage: pwb-platform-shims <session-root>/bin}"
+MARKER='# pwb-platform-shim'
+NAMES="rsession rsandbox rpostback rserver-launcher filebase"
+
+[ -d "$BIN_DIR" ] || { echo "pwb-platform-shims: $BIN_DIR is not a directory" >&2; exit 1; }
+BIN_DIR="$(CDPATH='' cd -- "$BIN_DIR" && pwd)"
+
+# Sanity check on the build host: the platform must resolve and carry a full set of
+# binaries, so a bad tarball fails the image build instead of shipping a broken image.
+# The wrappers themselves do not depend on this result.
+PLATFORM="${PWB_PLATFORM:-}"
+if [ -z "$PLATFORM" ]; then
+  [ -x "$BIN_DIR/pwb-supervisor" ] || { echo "pwb-platform-shims: $BIN_DIR/pwb-supervisor missing or not executable" >&2; exit 1; }
+  PLATFORM="$("$BIN_DIR/pwb-supervisor" --print-platform < /dev/null)" \
+    || { echo "pwb-platform-shims: pwb-supervisor --print-platform failed" >&2; exit 1; }
+fi
+for n in $NAMES; do
+  [ -x "$BIN_DIR/$PLATFORM/$n" ] || { echo "pwb-platform-shims: $BIN_DIR/$PLATFORM/$n missing or not executable" >&2; exit 1; }
+done
+
+for n in $NAMES; do
+  target="$BIN_DIR/$n"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    # Real binary from a classic layout, or anything else we did not create: leave it.
+    if ! grep -q "^$MARKER" "$target" 2>/dev/null; then
+      echo "pwb-platform-shims: $target exists and is not a shim, leaving it"
+      continue
+    fi
+  fi
+  tmp="$target.tmp.$$"
+  {
+    printf '%s\n' '#!/bin/sh'
+    printf '%s: dispatch to bin/<platform>/%s\n' "$MARKER" "$n"
+    printf '%s\n' 'dir="$(CDPATH='"''"' cd -- "$(dirname -- "$0")" && pwd)"'
+    printf '%s\n' 'platform="$("$dir/pwb-supervisor" --print-platform < /dev/null)" || {'
+    printf '   echo "%s: could not detect platform via $dir/pwb-supervisor" >&2\n' "$n"
+    printf '%s\n' '   exit 1'
+    printf '%s\n' '}'
+    printf 'exec "$dir/$platform/%s" "$@"\n' "$n"
+  } > "$tmp"
+  chmod 755 "$tmp"
+  mv -f "$tmp" "$target"
+  echo "pwb-platform-shims: wrote $target"
+done

@@ -89,6 +89,7 @@ Conditions:
   CreateSecurityGroup: !Equals [!Ref ExistingSecurityGroupId, ""]
   CreateNlb: !Not [!Equals [!Ref CertificateArn, ""]]
   HasRds: !Not [!Equals [!Ref RdsSecurityGroupId, ""]]
+  HasConfigBucket: !Not [!Equals [!Ref ConfigBucket, ""]]
 
 Resources:
   # --- Networking (conditional) ---
@@ -438,49 +439,28 @@ Resources:
             echo "$EFS_DNS:/home /home nfs4 nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,_netdev 0 0" >> /etc/fstab
             echo "$EFS_DNS:/opt-shared /opt/shared nfs4 nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,_netdev 0 0" >> /etc/fstab
 
-            # Slurm CLI filter (CliFilterPlugins=cli_filter/lua): route GPU jobs to the gpu queue.
-            # PCS doesn't allow JobSubmitPlugins (managed controller), so this runs client-side on
-            # every node via CliFilterParameters=cli_filter_lua_path on EFS. Every sbatch/srun/salloc
-            # fails if the file is missing, so write it atomically on each login node boot.
-            mkdir -p /opt/shared/slurm
-            cat > /opt/shared/slurm/cli_filter.lua.tmp.$$ <<'EOF'
-            -- Route jobs that request a non-zero number of GPUs to the "gpu" partition
-            -- (--gres=gpu[:type]:N, --gpus/-G, --gpus-per-node/-task/-socket, --tres-per-task)
+            # Helper files from scripts/ in the repo, uploaded to S3 by run.sh (kept out of UserData:
+            # PCS rejects launch templates whose user data is >= 13384 bytes)
+            SCRIPTS_S3="s3://${ConfigBucket}/pcs-scripts/${ClusterName}"
+            # Slurm CLI filter (CliFilterPlugins=cli_filter/lua) routing GPU jobs to the gpu queue.
+            # Every sbatch/srun/salloc fails if the file is missing, so replace it atomically.
+            if [ -n "${ConfigBucket}" ]; then
+              mkdir -p /opt/shared/slurm
+              aws s3 cp "$SCRIPTS_S3/cli_filter.lua" /opt/shared/slurm/cli_filter.lua.tmp.$$
+              mv -f /opt/shared/slurm/cli_filter.lua.tmp.$$ /opt/shared/slurm/cli_filter.lua
+            fi
 
-            local function requests_gpu(value, need_gpu_name)
-              if value == nil or value == "" then return false end
-              for item in string.gmatch(value, "[^,]+") do
-                if not need_gpu_name or string.find(item, "gpu", 1, true) then
-                  local n = string.match(item, "[:=](%d+)$") or string.match(item, "^(%d+)$")
-                  if n == nil or tonumber(n) > 0 then return true end
-                end
-              end
-              return false
-            end
-
-            function slurm_cli_setup_defaults(options, early_pass)
-              return slurm.SUCCESS
-            end
-
-            function slurm_cli_pre_submit(options, pack_offset)
-              -- Leave job steps (srun inside an allocation) alone
-              if os.getenv("SLURM_JOB_ID") ~= nil then return slurm.SUCCESS end
-              if requests_gpu(options["gres"], true)
-                or requests_gpu(options["tres-per-task"], true)
-                or requests_gpu(options["gpus"], false)
-                or requests_gpu(options["gpus-per-node"], false)
-                or requests_gpu(options["gpus-per-task"], false)
-                or requests_gpu(options["gpus-per-socket"], false) then
-                options["partition"] = "gpu"
-              end
-              return slurm.SUCCESS
-            end
-
-            function slurm_cli_post_submit(offset, job_id, step_id)
-              return slurm.SUCCESS
-            end
-            EOF
-            mv -f /opt/shared/slurm/cli_filter.lua.tmp.$$ /opt/shared/slurm/cli_filter.lua
+            # One-time squashfs build of the session components (first node only; lock-file logic
+            # in scripts/build-session-squashfs). Started here, early and in the background, so it
+            # overlaps the rest of the bootstrap instead of holding it up (~2 GB tarball; a long
+            # UserData gets the node replaced). rstudio-launcher/rstudio-server are gated on the
+            # image below, so Workbench doesn't serve (and no session starts) until it exists.
+            aws s3 cp "$SCRIPTS_S3/build-session-squashfs" /usr/local/sbin/build-session-squashfs
+            aws s3 cp "$SCRIPTS_S3/pwb-platform-shims" /usr/local/sbin/pwb-platform-shims
+            systemd-run --unit=pwb-build-squashfs --no-block \
+              -p Environment=DEBIAN_FRONTEND=noninteractive \
+              -p StandardOutput=append:/var/log/pcs-squashfs-build.log -p StandardError=inherit \
+              /bin/bash /usr/local/sbin/build-session-squashfs "${PwbVersion}"
 
             # Install R
             R_VERSION=4.6.0
@@ -503,6 +483,10 @@ Resources:
             # Keep retrying instead of giving up: PCS configures Slurm only after UserData finishes,
             # so the launcher fails (scontrol DNS SRV lookup) until then and would otherwise hit the
             # start limit after 5 quick failures and stay dead, taking rserver down with it.
+            # Also gate both units on the session squashfs (built in the background above): until the
+            # image exists sessions can't start on compute nodes, so Workbench must not serve either
+            # (NLB 8787 stays unhealthy). TimeoutStartSec=infinity so the wait isn't cut at 90s.
+            SQSH_READY=/opt/shared/rstudio/session-components/rsw-session-multi-${PwbVersion}.sqsh
             for UNIT in rstudio-launcher rstudio-server; do
               mkdir -p /etc/systemd/system/$UNIT.service.d
               printf '%s\n' \
@@ -511,6 +495,8 @@ Resources:
                 '[Service]' \
                 'Restart=always' \
                 'RestartSec=10' \
+                'TimeoutStartSec=infinity' \
+                "ExecStartPre=/bin/sh -c 'until [ -f ${!SQSH_READY} ]; do sleep 5; done'" \
                 > /etc/systemd/system/$UNIT.service.d/restart.conf
             done
             systemctl daemon-reload
@@ -595,54 +581,6 @@ Resources:
               fi
             fi
 
-            # One-time squashfs build (first node only)
-            # Lock release is idempotent everywhere (never fails under set -e even if another
-            # node already removed it) so a losing race can never kill the real builder mid-script.
-            # The image is built under a temp name and mv'd into place atomically, so a stale-lock
-            # reclaim that causes two nodes to build concurrently can never yield a half-written
-            # or corrupted image being mounted.
-            # Lock is reclaimed if held with no progress for SQUASHFS_WAIT_TIMEOUT seconds,
-            # so a node that dies mid-build (set -e) doesn't deadlock every future boot.
-            SQUASHFS_WAIT_TIMEOUT=1800
-            while true; do
-              if mkdir /opt/shared/.squashfs-lock 2>/dev/null; then
-                trap 'rmdir /opt/shared/.squashfs-lock 2>/dev/null || true' EXIT
-                if [ ! -f /opt/shared/.squashfs-complete ]; then
-                  echo "First node - building squashfs image..."
-                  apt-get install -y squashfs-tools
-                  SQSH_DIR=/opt/shared/rstudio/session-components
-                  SQSH_FILE="${!SQSH_DIR}/rsw-session-${PwbVersion}.sqsh"
-                  mkdir -p "${!SQSH_DIR}/downloads"
-                  if [ ! -f "${!SQSH_FILE}" ]; then
-                    curl -Lo "${!SQSH_DIR}/downloads/rsp-session-jammy-${PwbVersion}-amd64.tar.gz" \
-                      "https://s3.amazonaws.com/rstudio-ide-build/session/jammy/amd64/rsp-session-jammy-${PwbVersion}-amd64.tar.gz"
-                    TMPDIR=$(mktemp -d)
-                    chmod 755 "$TMPDIR"
-                    tar xzf "${!SQSH_DIR}/downloads/rsp-session-jammy-${PwbVersion}-amd64.tar.gz" -C "$TMPDIR" --strip-components=1
-                    mksquashfs "$TMPDIR" "${!SQSH_FILE}.tmp" -comp zstd -noappend
-                    mv -f "${!SQSH_FILE}.tmp" "${!SQSH_FILE}"
-                    rm -rf "$TMPDIR"
-                  fi
-                  touch /opt/shared/.squashfs-complete
-                fi
-                rmdir /opt/shared/.squashfs-lock 2>/dev/null || true
-                trap - EXIT
-                break
-              else
-                echo "Another node is building squashfs, waiting..."
-                WAITED=0
-                while [ ! -f /opt/shared/.squashfs-complete ] && [ -d /opt/shared/.squashfs-lock ] && [ "$WAITED" -lt "$SQUASHFS_WAIT_TIMEOUT" ]; do
-                  sleep 5
-                  WAITED=$((WAITED + 5))
-                done
-                if [ -f /opt/shared/.squashfs-complete ]; then
-                  break
-                fi
-                echo "Squashfs lock stale after ${!SQUASHFS_WAIT_TIMEOUT}s with no completion; reclaiming..."
-                rmdir /opt/shared/.squashfs-lock 2>/dev/null || true
-              fi
-            done
-
             # Install XFCE desktop environment
             apt-get install -y xfce4 xfce4-goodies dbus-x11
 
@@ -698,55 +636,32 @@ Resources:
 
             # Remove stale Workbench nodes: replaced login nodes keep their entry in the shared DB,
             # and rserver keeps contacting them (connection timeouts -> DB pool timeouts -> segfault loop).
-            # Runs from a systemd timer (every 10 min, first run right away) rather than once at boot,
+            # Runs from a systemd timer (2 min after boot, then every 10 min) rather than once at boot,
             # because during a rolling replacement the old nodes may still be alive when new ones boot.
             apt-get install -y postgresql-client
-            cat > /usr/local/sbin/pwb-prune-nodes <<'SCRIPT'
-            #!/bin/bash
-            # Delete Workbench nodes whose IP isn't a live instance in this login node group
-            set -uo pipefail
-            TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
-            INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
-            NODE_GROUP_ID=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --region ${AWS::Region} \
-              --query 'Reservations[0].Instances[0].Tags[?Key==`aws:pcs:compute-node-group-id`].Value' --output text)
-            [ -n "$NODE_GROUP_ID" ] && [ "$NODE_GROUP_ID" != "None" ] || exit 0
-            LOGIN_IPS=$(aws ec2 describe-instances --region ${AWS::Region} \
-              --filters "Name=tag:aws:pcs:compute-node-group-id,Values=$NODE_GROUP_ID" "Name=instance-state-name,Values=pending,running" \
-              --query 'Reservations[].Instances[].PrivateIpAddress' --output text)
-            [ -n "$LOGIN_IPS" ] || exit 0
-            NODES=$(timeout 60 rstudio-server list-nodes | awk '$1 ~ /^[0-9]+$/ {print $1, $3}') || exit 0
-            while read -r NODE_ID NODE_IP; do
-              [ -n "$NODE_ID" ] || continue
-              grep -qwF "$NODE_IP" <<< "$LOGIN_IPS" && continue
-              echo "Deleting stale Workbench node $NODE_ID ($NODE_IP)"
-              # delete-node asks for confirmation on stdin, and can hang calling /stop-node on the
-              # dead host -> fall back to deleting the DB row (id is a text column)
-              if ! echo yes | timeout 60 rstudio-server delete-node "$NODE_ID"; then
-                echo "delete-node $NODE_ID failed/timed out, deleting DB row"
-                PGPASSWORD='${RdsPassword}' psql -h '${RdsEndpoint}' -U rstudio -d pwb \
-                  -c "DELETE FROM node WHERE id='$NODE_ID'" || echo "DB delete of node $NODE_ID failed"
-              fi
-            done <<< "$NODES"
-            SCRIPT
-            chmod 0700 /usr/local/sbin/pwb-prune-nodes
-            printf '%s\n' \
-              '[Unit]' \
-              'Description=Remove stale Posit Workbench login nodes' \
-              '[Service]' \
-              'Type=oneshot' \
-              'ExecStart=/usr/local/sbin/pwb-prune-nodes' \
-              > /etc/systemd/system/pwb-prune-nodes.service
-            printf '%s\n' \
-              '[Unit]' \
-              'Description=Periodically remove stale Posit Workbench login nodes' \
-              '[Timer]' \
-              'OnActiveSec=2min' \
-              'OnUnitActiveSec=10min' \
-              '[Install]' \
-              'WantedBy=timers.target' \
-              > /etc/systemd/system/pwb-prune-nodes.timer
-            systemctl daemon-reload
-            systemctl enable --now pwb-prune-nodes.timer
+            if [ -n "${ConfigBucket}" ] && aws s3 cp "$SCRIPTS_S3/pwb-prune-nodes" /usr/local/sbin/pwb-prune-nodes; then
+              chmod 0700 /usr/local/sbin/pwb-prune-nodes
+              printf '%s\n' \
+                '[Unit]' \
+                'Description=Remove stale Posit Workbench login nodes' \
+                '[Service]' \
+                'Type=oneshot' \
+                'ExecStart=/usr/local/sbin/pwb-prune-nodes' \
+                > /etc/systemd/system/pwb-prune-nodes.service
+              printf '%s\n' \
+                '[Unit]' \
+                'Description=Periodically remove stale Posit Workbench login nodes' \
+                '[Timer]' \
+                'OnActiveSec=2min' \
+                'OnUnitActiveSec=10min' \
+                '[Install]' \
+                'WantedBy=timers.target' \
+                > /etc/systemd/system/pwb-prune-nodes.timer
+              systemctl daemon-reload
+              systemctl enable --now pwb-prune-nodes.timer
+            else
+              echo "pwb-prune-nodes not installed (no ConfigBucket or download failed)"
+            fi
 
             echo "Login node bootstrap complete."
             --==BOUNDARY==--
@@ -832,7 +747,7 @@ Resources:
             done
 
             # Mount squashfs session components from shared EFS
-            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-${PwbVersion}.sqsh
+            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${PwbVersion}.sqsh
             echo "Waiting for squashfs image..."
             while [ ! -f "${!SQSH_FILE}" ]; do sleep 5; done
             rm -rf /usr/lib/rstudio-server
@@ -926,7 +841,7 @@ Resources:
             done
 
             # Mount squashfs session components from shared EFS
-            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-${PwbVersion}.sqsh
+            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${PwbVersion}.sqsh
             echo "Waiting for squashfs image..."
             while [ ! -f "${!SQSH_FILE}" ]; do sleep 5; done
             rm -rf /usr/lib/rstudio-server
@@ -973,11 +888,18 @@ Resources:
           # Default memory (MiB) per CPU for jobs without --mem (RealMemory / 4 cores on m7a.xlarge)
           - ParameterName: DefMemPerCPU
             ParameterValue: "3700"
-          # Client-side Lua filter routing GPU jobs to the gpu queue (written to EFS by login nodes)
-          - ParameterName: CliFilterPlugins
-            ParameterValue: cli_filter/lua
-          - ParameterName: CliFilterParameters
-            ParameterValue: cli_filter_lua_path=/opt/shared/slurm/cli_filter.lua
+          # Client-side Lua filter routing GPU jobs to the gpu queue (scripts/cli_filter.lua, copied
+          # S3 -> EFS by login nodes; needs ConfigBucket, else every submission would fail)
+          - !If
+            - HasConfigBucket
+            - ParameterName: CliFilterPlugins
+              ParameterValue: cli_filter/lua
+            - !Ref AWS::NoValue
+          - !If
+            - HasConfigBucket
+            - ParameterName: CliFilterParameters
+              ParameterValue: cli_filter_lua_path=/opt/shared/slurm/cli_filter.lua
+            - !Ref AWS::NoValue
       Networking:
         SubnetIds:
           - !If [CreateSubnet, !Ref Subnet, !Ref ExistingSubnetId1]

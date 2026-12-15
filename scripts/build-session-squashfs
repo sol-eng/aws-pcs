@@ -1,0 +1,87 @@
+#!/bin/bash
+# Build the Workbench session components squashfs image on EFS (login nodes, at boot).
+# Uses the multi-platform session tarball (distro binaries in bin/<platform>/) and adds
+# runtime platform-dispatch wrappers at bin/ via pwb-platform-shims.
+# Usage: build-session-squashfs <full PWB version, e.g. 2026.09.0-174.pro3>
+# Runs in the background (systemd unit pwb-build-squashfs, log /var/log/pcs-squashfs-build.log),
+# not inline in UserData: the multi-platform tarball is ~2 GB (~4.4 GB extracted), and a
+# long-running UserData delays PCS bootstrap of the login node. Nothing on the login nodes
+# needs the image; only compute/GPU nodes mount it, and they wait for the file.
+set -euo pipefail
+PWB_VERSION="$1"
+SHIMS=/usr/local/sbin/pwb-platform-shims
+
+SQSH_DIR=/opt/shared/rstudio/session-components
+# "multi" distinguishes it from the older single-distro (jammy) image of the same version.
+SQSH_FILE="${SQSH_DIR}/rsw-session-multi-${PWB_VERSION}.sqsh"
+
+# One-time squashfs build (first node only)
+# "Built" means the image file exists: it is built under a temp name and mv'd into place
+# atomically, so existence == complete, and a stale-lock reclaim that causes two nodes to
+# build concurrently can never yield a half-written or corrupted image being mounted.
+# (Not a global done-marker: that would skip building a new image after a version or
+# tarball change on an EFS that already holds an older one.)
+# Lock release is idempotent everywhere (never fails under set -e even if another
+# node already removed it) so a losing race can never kill the real builder mid-script.
+# Lock is reclaimed if held with no progress for SQUASHFS_WAIT_TIMEOUT seconds,
+# so a node that dies mid-build (set -e) doesn't deadlock every future boot.
+SQUASHFS_WAIT_TIMEOUT=1800
+while true; do
+  if mkdir /opt/shared/.squashfs-lock 2>/dev/null; then
+    trap 'rmdir /opt/shared/.squashfs-lock 2>/dev/null || true; [ -z "${BUILD_DIR:-}" ] || rm -rf "$BUILD_DIR"' EXIT
+    if [ ! -f "${SQSH_FILE}" ]; then
+      echo "First node - building squashfs image..."
+      SECONDS=0
+      # Stream the ~2 GB tarball straight into tar: no staging copy on EFS (a write plus a
+      # read-back), and network overlaps decompression. No curl --retry inside the pipe (a
+      # restart would corrupt the stream), so retry the whole pipeline into a fresh dir.
+      # Entries are rooted at ./ (no versioned top-level dir), so no --strip-components.
+      URL="https://s3.amazonaws.com/rstudio-ide-build/session/multi/x86_64/rsp-session-multi-linux-${PWB_VERSION}-x86_64.tar.gz"
+      for ATTEMPT in 1 2 3; do
+        BUILD_DIR=$(mktemp -d)
+        chmod 755 "$BUILD_DIR"
+        if curl -fsSL "$URL" | tar xz -C "$BUILD_DIR"; then
+          break
+        fi
+        echo "Download/extract attempt ${ATTEMPT} failed"
+        rm -rf "$BUILD_DIR"
+        BUILD_DIR=""
+        [ "$ATTEMPT" -lt 3 ] || { echo "Giving up on ${URL}"; exit 1; }
+        sleep 10
+      done
+      echo "[timing] download+extract done at ${SECONDS}s"
+      # Runs concurrently with UserData's own apt-get calls, so wait for the dpkg lock.
+      apt-get -o DPkg::Lock::Timeout=900 install -y squashfs-tools
+      # Distro binaries live in bin/<platform>/; add bin/<name> dispatchers (fails the
+      # build if pwb-supervisor can't resolve a platform that the tarball contains).
+      sh "$SHIMS" "$BUILD_DIR/bin"
+      echo "[timing] shims done at ${SECONDS}s"
+      # Speed over ratio: login nodes have 1 usable CPU (SMT off), and mksquashfs's default
+      # zstd level (15) on ~4.4 GB is far too slow. Level 1 is the cheapest;
+      # -no-duplicates skips the dedup hashing pass.
+      mkdir -p "${SQSH_DIR}"
+      mksquashfs "$BUILD_DIR" "${SQSH_FILE}.tmp" -comp zstd -Xcompression-level 1 \
+        -no-duplicates -noappend -no-progress
+      mv -f "${SQSH_FILE}.tmp" "${SQSH_FILE}"
+      rm -rf "$BUILD_DIR"
+      BUILD_DIR=""
+      echo "[timing] mksquashfs done at ${SECONDS}s; image $(du -h "${SQSH_FILE}" | cut -f1)"
+    fi
+    touch /opt/shared/.squashfs-complete   # legacy marker, kept for anything still checking it
+    rmdir /opt/shared/.squashfs-lock 2>/dev/null || true
+    trap - EXIT
+    break
+  else
+    echo "Another node is building squashfs, waiting..."
+    WAITED=0
+    while [ ! -f "${SQSH_FILE}" ] && [ -d /opt/shared/.squashfs-lock ] && [ "$WAITED" -lt "$SQUASHFS_WAIT_TIMEOUT" ]; do
+      sleep 5
+      WAITED=$((WAITED + 5))
+    done
+    if [ -f "${SQSH_FILE}" ]; then
+      break
+    fi
+    echo "Squashfs lock stale after ${SQUASHFS_WAIT_TIMEOUT}s with no completion; reclaiming..."
+    rmdir /opt/shared/.squashfs-lock 2>/dev/null || true
+  fi
+done

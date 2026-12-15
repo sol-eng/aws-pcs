@@ -112,7 +112,7 @@ Instance identifier: `<stack-name>-postgres` (e.g., `michael-rds-postgres`).
 **Login Nodes** (2x static):
 - Posit Workbench on port 8787
 - Amazon DCV (XFCE desktop) on port 8443
-- First node syncs S3 config to EFS, generates crypto keys, creates `pwb_audit` DB, builds squashfs image
+- First node syncs S3 config to EFS, generates crypto keys, creates `pwb_audit` DB, builds squashfs image (multi-platform session tarball + `pwb-platform-shims` dispatch wrappers)
 - All nodes copy config from EFS to `/etc/rstudio/`, generate `database.conf` and `audit-database.conf`
 - Systemd drop-in ensures `rstudio-launcher` sources Slurm environment
 - PWB license activation and service restart

@@ -26,7 +26,7 @@ export SUBNET_ID2=subnet-00f276a6051834ff2
 export DB_PASSWORD=Testme1234
 export AWS_REGION=eu-west-1
 export CERTIFICATE_ARN=arn:aws:acm:eu-west-1:637485797898:certificate/aee6d101-3558-45a1-a3c5-69663452475f
-export STACK_NAME="michael98"
+export STACK_NAME="michael99"
 export PWB_LICENSE=KAZG-PPFB-HH8S-SE8A-CP9J-F7GW-YWTA
 export PWB_VERSION=2026.09.0-174.pro3
 export PWB_VERSION_SHORT=2026.09.0
@@ -126,6 +126,12 @@ if ! aws s3api head-bucket --bucket "$CFN_BUCKET" --region "$REGION" 2>/dev/null
     aws s3api create-bucket --bucket "$CFN_BUCKET" --region "$REGION" \
       --create-bucket-configuration LocationConstraint="$REGION"
   fi
+fi
+
+# Helper files fetched by login nodes at boot (not inlined: PCS caps user data at 13384 bytes)
+if [ -n "${CONFIG_BUCKET:-}" ]; then
+  echo "Uploading scripts/ to s3://${CONFIG_BUCKET}/pcs-scripts/${STACK_NAME}-cluster/..."
+  aws s3 cp --recursive "${SCRIPT_DIR}/scripts/" "s3://${CONFIG_BUCKET}/pcs-scripts/${STACK_NAME}-cluster/"
 fi
 
 echo "Deploying PCS stack: ${STACK_NAME}..."
