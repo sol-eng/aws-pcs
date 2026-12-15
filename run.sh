@@ -1,39 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Please fill in below
-export VPC_ID=vpc-
-export SUBNET_ID1=subnet-
-export SUBNET_ID2=subnet-
-
-export DB_PASSWORD=
-export AWS_REGION=
-export CERTIFICATE_ARN=arn:aws:acm:
-export STACK_NAME=
-export PWB_LICENSE=
-export PWB_VERSION=2026.09.0-174.pro3
-export PWB_VERSION_SHORT=2026.09.0
-
-export CONFIG_BUCKET=
-export CONFIG_PREFIX=config/rstudio
-export SESSION_CALLBACK_ADDRESS="https://workbench.pcluster.soleng.posit.it"
-# ---
-
-export VPC_ID=vpc-02c67d4d1c8fb03b0
-export SUBNET_ID1=subnet-055971c5dfcef6442
-export SUBNET_ID2=subnet-00f276a6051834ff2
-
-export DB_PASSWORD=Testme1234
-export AWS_REGION=eu-west-1
-export CERTIFICATE_ARN=arn:aws:acm:eu-west-1:637485797898:certificate/aee6d101-3558-45a1-a3c5-69663452475f
-export STACK_NAME="michael99"
-export PWB_LICENSE=KAZG-PPFB-HH8S-SE8A-CP9J-F7GW-YWTA
-export PWB_VERSION=2026.09.0-174.pro3
-export PWB_VERSION_SHORT=2026.09.0
-
-export CONFIG_BUCKET=hpc-scripts1234
-export CONFIG_PREFIX=config/rstudio
-export SESSION_CALLBACK_ADDRESS="https://pcs.pcluster.soleng.posit.it"
+# Configuration (credentials, VPC/subnets, versions, buckets) lives in .env next to this
+# script (gitignored). It must export: VPC_ID SUBNET_ID1 SUBNET_ID2 DB_PASSWORD AWS_REGION
+# CERTIFICATE_ARN STACK_NAME PWB_LICENSE PWB_VERSION PWB_VERSION_SHORT CONFIG_BUCKET CONFIG_PREFIX
+# Optional: SECURITY_GROUP_ID MAX_GPU_NODES CFN_BUCKET
+ENV_FILE="$(dirname "$0")/.env"
+if [ ! -f "$ENV_FILE" ]; then
+  echo "ERROR: ${ENV_FILE} not found; create it with the variables listed at the top of run.sh" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$ENV_FILE"
 
 REGION="${AWS_REGION:-us-east-1}"
 STACK_NAME="${STACK_NAME:-hpc-cluster}"

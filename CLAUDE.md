@@ -13,7 +13,7 @@ AWS PCS (Parallel Computing Service) HPC environment deployed via CloudFormation
 ./run.sh
 ```
 
-Configuration is set via environment variables at the top of `run.sh`. Key variables:
+Configuration is set via environment variables exported from `.env` next to `run.sh` (gitignored, sourced by `run.sh`, which exits if it is missing; never put credentials in `run.sh` itself). Key variables:
 - `VPC_ID`, `SUBNET_ID1`, `SUBNET_ID2` — existing networking (both subnets must be in the same VPC, different AZs)
 - `SECURITY_GROUP_ID` — optional; one is created if omitted
 - `CERTIFICATE_ARN` — set to enable NLB with TLS termination and Lambda target registration

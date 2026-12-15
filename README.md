@@ -67,7 +67,7 @@ Deployed in this order:
 ## Deployment
 
 ```bash
-# Edit configuration at the top of run.sh, then:
+# Put the variables below in .env (gitignored, loaded by run.sh), then:
 ./run.sh
 ```
 
