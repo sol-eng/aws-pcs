@@ -17,7 +17,7 @@ Parameters:
   MaxEfaNodes:
     Type: Number
     Default: 2
-    Description: Maximum number of dynamic EFA nodes (c5n.9xlarge, 18 cores, EFA networking)
+    Description: Maximum number of dynamic EFA nodes (c6i.32xlarge, 64 cores, EFA networking)
   AccountingPurgeDays:
     Type: Number
     Default: 90
@@ -891,7 +891,7 @@ Resources:
     Properties:
       LaunchTemplateName: !Sub "${ClusterName}-efa-lt"
       LaunchTemplateData:
-        InstanceType: c5n.9xlarge
+        InstanceType: c6i.32xlarge
         # EFA interface: the security group goes here (it can't be combined with top-level
         # SecurityGroupIds). The SG's self-ingress (all traffic) and all-egress rules satisfy EFA.
         NetworkInterfaces:
@@ -1125,7 +1125,7 @@ Resources:
   EfaNodeGroup:
     Type: AWS::PCS::ComputeNodeGroup
     Properties:
-      Name: efa-nodes-c5n
+      Name: efa-nodes-c6i
       ClusterId: !GetAtt PcsCluster.Id
       AmiId: !Ref AmiId
       CustomLaunchTemplate:
@@ -1133,7 +1133,7 @@ Resources:
         Version: !GetAtt EfaLaunchTemplate.LatestVersionNumber
       IamInstanceProfileArn: !GetAtt PcsInstanceProfile.Arn
       InstanceConfigs:
-        - InstanceType: c5n.9xlarge
+        - InstanceType: c6i.32xlarge
       ScalingConfiguration:
         MinInstanceCount: 0
         MaxInstanceCount: !Ref MaxEfaNodes
@@ -1144,10 +1144,10 @@ Resources:
       PurchaseOption: ONDEMAND
       SlurmConfiguration:
         SlurmCustomSettings:
-          # Schedulable memory (MiB) — tied to c5n.9xlarge (96 GiB, 18 cores); must stay below
+          # Schedulable memory (MiB) — tied to c6i.32xlarge (256 GiB, 64 cores); must stay below
           # actual MemTotal or nodes drain. Update if the instance type changes.
           - ParameterName: RealMemory
-            ParameterValue: "92000"
+            ParameterValue: "245000"
 
   # --- Queues ---
 
