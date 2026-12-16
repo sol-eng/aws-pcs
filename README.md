@@ -91,6 +91,7 @@ Deployed in this order:
 | `CONFIG_PREFIX` | No | S3 key prefix for configs (`run.sh` sets `config/rstudio`; the template's own default is `rstudio/config`) |
 | `MAX_GPU_NODES` | No | Max GPU nodes in the `gpu` queue (default 2) |
 | `MAX_EFA_NODES` | No | Max EFA nodes in the `efa` queue (default 2) |
+| `MAX_EFA_LIGHT_NODES` | No | Max EFA nodes in the `efa-light` queue (default 2) |
 | `CFN_BUCKET` | No | S3 bucket **in `AWS_REGION`** used to stage `pcs-cluster.yaml`. Defaults to `cfn-templates-<account>-<region>`, created if missing. `CONFIG_BUCKET` can't be reused unless it is in the same region |
 
 ## Stack Details
@@ -139,6 +140,8 @@ Instance identifier: `<rds-stack-name>-postgres`, i.e. `<name>-rds-postgres` (e.
 **GPU Nodes** (0-`MaxGpuNodes` dynamic, g4dn.xlarge, default max 2): Same bootstrap as compute nodes, in the `gpu` queue (node group `gpu-nodes-g4dn`, log `/var/log/pcs-gpu-init.log`). One NVIDIA T4 each, 2 Slurm CPUs, `RealMemory=14800`. The NVIDIA driver and CUDA come from the base AMI; the bootstrap adds the OpenCL ICD loader and `clinfo` and puts CUDA on `PATH`. Request a GPU with `--gres=gpu:1`; the CLI filter picks the `gpu` partition. Workbench exposes it through `enable-gpus=1` and a `[gpu]` resource profile.
 
 **EFA Nodes** (0-`MaxEfaNodes` dynamic, c6i.32xlarge, default max 2): Same bootstrap as compute nodes, in the `efa` queue (node group `efa-nodes-c6i`, log `/var/log/pcs-efa-init.log`). 64 Slurm CPUs (SMT disabled), `RealMemory=245000`. The nodes have an EFA network interface (`InterfaceType: efa`) and sit in a cluster placement group, so the node group uses a single subnet (`SUBNET_ID1`'s AZ only). `scripts/install-efa` (fetched from S3) checks that the base AMI's EFA driver and libfabric work and runs the EFA installer if not. Submit with `-p efa`; check with `fi_info -p efa` and `srun -p efa bash -c 'ulimit -l'` (expect `unlimited`). Only MPI-style jobs benefit: ordinary R sessions and `clustermq`/`batchtools` jobs don't use EFA. c6i.32xlarge is 128 vCPUs per node, so check the on-demand vCPU quota for the C family.
+
+**EFA-light Nodes** (0-`MaxEfaLightNodes` dynamic, c5n.9xlarge, default max 2): A smaller, cheaper EFA queue, `efa-light` (node group `efa-nodes-c5n`). Identical to the `efa` nodes otherwise (own launch template and cluster placement group, single subnet, `scripts/install-efa`), but 18 Slurm CPUs (SMT disabled), 96 GiB, `RealMemory=92000`. Submit with `-p efa-light`. c5n.9xlarge is 36 vCPUs per node, counted against the same C-family on-demand vCPU quota as `efa`.
 
 **NLB** (conditional on `CertificateArn`): Internal Network Load Balancer with TCP:22 passthrough, TLS:443 terminating to port 8787, and TCP:8443 passthrough for DCV. Source IP stickiness on all target groups ensures users always reach the same login node (required for DCV sessions which are node-local). HTTP health check on port 8787 expects a 302.
 

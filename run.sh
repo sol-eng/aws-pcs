@@ -90,6 +90,7 @@ OVERRIDES="${OVERRIDES} VpcCidr=${VPC_CIDR}"
 [ -n "${COMPUTE_SESSION_VERSION:-}" ] && OVERRIDES="${OVERRIDES} ComputeSessionVersion=${COMPUTE_SESSION_VERSION}"
 [ -n "${MAX_GPU_NODES:-}" ] && OVERRIDES="${OVERRIDES} MaxGpuNodes=${MAX_GPU_NODES}"
 [ -n "${MAX_EFA_NODES:-}" ] && OVERRIDES="${OVERRIDES} MaxEfaNodes=${MAX_EFA_NODES}"
+[ -n "${MAX_EFA_LIGHT_NODES:-}" ] && OVERRIDES="${OVERRIDES} MaxEfaLightNodes=${MAX_EFA_LIGHT_NODES}"
 
 # Template exceeds the 51,200-byte inline limit, so deploy stages it in S3. The bucket must be
 # in the stack's region (deploy builds the URL from the regional endpoint), so CONFIG_BUCKET

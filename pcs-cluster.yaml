@@ -18,6 +18,10 @@ Parameters:
     Type: Number
     Default: 2
     Description: Maximum number of dynamic EFA nodes (c6i.32xlarge, 64 cores, EFA networking)
+  MaxEfaLightNodes:
+    Type: Number
+    Default: 2
+    Description: Maximum number of dynamic efa-light nodes (c5n.9xlarge, 18 cores, EFA networking)
   AccountingPurgeDays:
     Type: Number
     Default: 90
@@ -1017,6 +1021,123 @@ Resources:
             echo "EFA node bootstrap complete."
             --==BOUNDARY==--
 
+  EfaLightPlacementGroup:
+    Type: AWS::EC2::PlacementGroup
+    Properties:
+      Strategy: cluster
+
+  EfaLightLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${ClusterName}-efa-light-lt"
+      LaunchTemplateData:
+        InstanceType: c5n.9xlarge
+        # EFA interface: the security group goes here (it can't be combined with top-level
+        # SecurityGroupIds). The SG's self-referencing ingress AND egress rules (all traffic) are required by EFA.
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            InterfaceType: efa
+            Groups:
+              - !If [
+                  CreateSecurityGroup,
+                  !GetAtt ClusterSecurityGroup.GroupId,
+                  !Ref ExistingSecurityGroupId,
+                ]
+        Placement:
+          GroupName: !Ref EfaLightPlacementGroup
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: rs:project
+                Value: solutions
+              - Key: rs:environment
+                Value: development
+              - Key: rs:owner
+                Value: michael.mayer@posit.co
+              - Key: Name
+                Value: !Sub "${ClusterName}-efa-light"
+        UserData:
+          Fn::Base64: !Sub |
+            Content-Type: multipart/mixed; boundary="==BOUNDARY=="
+            MIME-Version: 1.0
+
+            --==BOUNDARY==
+            Content-Type: text/x-shellscript; charset="us-ascii"
+            MIME-Version: 1.0
+
+            #!/bin/bash
+            set -euo pipefail
+            exec > /var/log/pcs-efa-init.log 2>&1
+            echo "EFA node bootstrap starting..."
+
+            # Make sure that cloud formation of EC2 bootup has run 
+            echo "sleeping for 2 minutes for EC2 bootup cloud formation to finish..."
+            sleep 120
+            until apt-get -o DPkg::Lock::Timeout=300 update; do
+              echo "apt-get update failed, retrying in 10s..."
+              sleep 10
+            done
+
+            # Mount shared EFS
+            apt-get install -y nfs-common amazon-efs-utils
+            EFS_DNS=${SharedFileSystem}.efs.${AWS::Region}.amazonaws.com
+
+            # Mount root to ensure subdirectories exist
+            mkdir -p /mnt/efs
+            mount -t nfs4 -o nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2 \
+              $EFS_DNS:/ /mnt/efs
+            mkdir -p /mnt/efs/home /mnt/efs/opt-shared
+            umount /mnt/efs
+
+            # Mount subdirectories
+            mkdir -p /home /opt/shared
+            mount -t nfs4 -o nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2 \
+              $EFS_DNS:/home /home
+            mount -t nfs4 -o nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2 \
+              $EFS_DNS:/opt-shared /opt/shared
+
+            # Persist mounts across reboots
+            echo "$EFS_DNS:/home /home nfs4 nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,_netdev 0 0" >> /etc/fstab
+            echo "$EFS_DNS:/opt-shared /opt/shared nfs4 nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,_netdev 0 0" >> /etc/fstab
+
+            # Install R
+            R_VERSION=4.6.0
+            curl -Lo /tmp/r-${!R_VERSION}_1_amd64.deb \
+              https://cdn.posit.co/r/ubuntu-2404/pkgs/r-${!R_VERSION}_1_amd64.deb
+            apt-get install -y /tmp/r-${!R_VERSION}_1_amd64.deb
+
+            # Provision test users
+            for i in $(seq -w 1 5); do
+              USER="posit0${!i}"
+              id "$USER" &>/dev/null || useradd -m -u "200${!i}" -s /bin/bash "$USER"
+              echo "$USER:rstudio" | chpasswd
+            done
+
+            # Mount squashfs session components from shared EFS
+            SESSION_VERSION='${ComputeSessionVersion}'
+            [ -n "${!SESSION_VERSION}" ] || SESSION_VERSION='${PwbVersion}'
+            SQSH_FILE=/opt/shared/rstudio/session-components/rsw-session-multi-${!SESSION_VERSION}.sqsh
+            echo "Waiting for squashfs image..."
+            while [ ! -f "${!SQSH_FILE}" ]; do sleep 5; done
+            rm -rf /usr/lib/rstudio-server
+            mkdir -p /usr/lib/rstudio-server
+            mount -t squashfs -o ro,loop,threads=multi "${!SQSH_FILE}" /usr/lib/rstudio-server
+            echo "${!SQSH_FILE} /usr/lib/rstudio-server squashfs ro,loop,threads=multi,_netdev 0 0" >> /etc/fstab
+
+            # Make sure system dependencies for session components are there 
+            apt-get install -y curl libcurl4-gnutls-dev libssl-dev libpq5 rrdtool libxml2-dev
+
+            # EFA: the driver/libfabric normally come with the base AMI; scripts/install-efa
+            # verifies that and runs the EFA installer when they don't. Never fail the bootstrap
+            # on it (a blocked/failed UserData breaks PCS registration); check the log instead.
+            if aws s3 cp "s3://${ConfigBucket}/pcs-scripts/${ClusterName}/install-efa" /usr/local/sbin/install-efa; then
+              bash /usr/local/sbin/install-efa || echo "WARNING: install-efa failed, EFA may be unusable"
+            else
+              echo "WARNING: could not fetch install-efa from S3 (ConfigBucket unset?)"
+            fi
+            echo "EFA node bootstrap complete."
+            --==BOUNDARY==--
+
   # --- PCS Cluster (Head Node) ---
 
   PcsCluster:
@@ -1169,6 +1290,35 @@ Resources:
           - ParameterName: RealMemory
             ParameterValue: "245000"
 
+  # --- EFA-light Node Group (smaller/cheaper EFA instances, own placement group) ---
+
+  EfaLightNodeGroup:
+    Type: AWS::PCS::ComputeNodeGroup
+    DependsOn: SecurityGroupSelfEgress
+    Properties:
+      Name: efa-nodes-c5n
+      ClusterId: !GetAtt PcsCluster.Id
+      AmiId: !Ref AmiId
+      CustomLaunchTemplate:
+        TemplateId: !Ref EfaLightLaunchTemplate
+        Version: !GetAtt EfaLightLaunchTemplate.LatestVersionNumber
+      IamInstanceProfileArn: !GetAtt PcsInstanceProfile.Arn
+      InstanceConfigs:
+        - InstanceType: c5n.9xlarge
+      ScalingConfiguration:
+        MinInstanceCount: 0
+        MaxInstanceCount: !Ref MaxEfaLightNodes
+      # One subnet only, same reasoning as the efa node group
+      SubnetIds:
+        - !If [CreateSubnet, !Ref Subnet, !Ref ExistingSubnetId1]
+      PurchaseOption: ONDEMAND
+      SlurmConfiguration:
+        SlurmCustomSettings:
+          # Schedulable memory (MiB) — tied to c5n.9xlarge (96 GiB, 18 cores); must stay below
+          # actual MemTotal or nodes drain. Update if the instance type changes.
+          - ParameterName: RealMemory
+            ParameterValue: "92000"
+
   # --- Queues ---
 
   ComputeQueue:
@@ -1198,6 +1348,14 @@ Resources:
       ClusterId: !GetAtt PcsCluster.Id
       ComputeNodeGroupConfigurations:
         - ComputeNodeGroupId: !GetAtt EfaNodeGroup.Id
+
+  EfaLightQueue:
+    Type: AWS::PCS::Queue
+    Properties:
+      Name: efa-light
+      ClusterId: !GetAtt PcsCluster.Id
+      ComputeNodeGroupConfigurations:
+        - ComputeNodeGroupId: !GetAtt EfaLightNodeGroup.Id
 
   # --- NLB (conditional) ---
 
