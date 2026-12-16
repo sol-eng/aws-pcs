@@ -16,11 +16,11 @@ Parameters:
     Description: Maximum number of dynamic GPU nodes (g4dn.xlarge, 1x NVIDIA T4)
   MaxEfaNodes:
     Type: Number
-    Default: 2
+    Default: 4
     Description: Maximum number of dynamic EFA nodes (c6i.32xlarge, 64 cores, EFA networking)
   MaxEfaLightNodes:
     Type: Number
-    Default: 2
+    Default: 4
     Description: Maximum number of dynamic efa-light nodes (c5n.9xlarge, 18 cores, EFA networking)
   AccountingPurgeDays:
     Type: Number

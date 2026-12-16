@@ -58,7 +58,7 @@ Detailed architecture of the AWS PCS HPC environment including all CloudFormatio
 │                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
-GPU nodes (0-`MaxGpuNodes`, default 2, g4dn.xlarge, queue `gpu`) are launched into the same two subnets as compute nodes and are not drawn above. EFA nodes (0-`MaxEfaNodes`, default 2, c6i.32xlarge, queue `efa`) are launched into the first subnet only (cluster placement group + EFA) and are not drawn either.
+GPU nodes (0-`MaxGpuNodes`, default 2, g4dn.xlarge, queue `gpu`) are launched into the same two subnets as compute nodes and are not drawn above. EFA nodes (0-`MaxEfaNodes`, default 4, c6i.32xlarge, queue `efa`) are launched into the first subnet only (cluster placement group + EFA) and are not drawn either.
 
 External Services (conditional on CertificateArn — deployed within pcs-cluster.yaml):
 ┌──────────────────┐   ┌──────────────────┐   ┌──────────────────────────────────────────┐
@@ -153,8 +153,8 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 | `LoginNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | 2x static, both subnets |
 | `ComputeNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `compute-nodes-m7a`, 0-`MaxComputeNodes` (default 10) dynamic, RealMemory 14800 |
 | `GpuNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `gpu-nodes-g4dn`, 0-`MaxGpuNodes` (default 2) dynamic, RealMemory 14800 |
-| `EfaNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `efa-nodes-c6i`, 0-`MaxEfaNodes` (default 2) dynamic, first subnet only, RealMemory 245000 |
-| `EfaLightNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `efa-nodes-c5n`, 0-`MaxEfaLightNodes` (default 2) dynamic, first subnet only, RealMemory 92000 |
+| `EfaNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `efa-nodes-c6i`, 0-`MaxEfaNodes` (default 4) dynamic, first subnet only, RealMemory 245000 |
+| `EfaLightNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `efa-nodes-c5n`, 0-`MaxEfaLightNodes` (default 4) dynamic, first subnet only, RealMemory 92000 |
 | `ComputeQueue` | `AWS::PCS::Queue` | — | `compute` queue, default partition |
 | `GpuQueue` | `AWS::PCS::Queue` | — | `gpu` queue (jobs are routed here by the CLI filter) |
 | `EfaQueue` | `AWS::PCS::Queue` | — | `efa` queue (submit with `-p efa`) |
