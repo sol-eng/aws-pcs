@@ -129,6 +129,7 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 | `SubnetRouteTableAssociation` | `AWS::EC2::SubnetRouteTableAssociation` | CreateSubnet | Subnet→RT |
 | `ClusterSecurityGroup` | `AWS::EC2::SecurityGroup` | CreateSecurityGroup | PCS node SG |
 | `SecurityGroupSelfIngress` | `AWS::EC2::SecurityGroupIngress` | — | All traffic within SG |
+| `SecurityGroupSelfEgress` | `AWS::EC2::SecurityGroupEgress` | — | All traffic from the SG to itself (required by EFA; `0.0.0.0/0` egress is not enough) |
 | `NlbSshIngress` | `AWS::EC2::SecurityGroupIngress` | CreateNlb | VPC CIDR → :22 |
 | `NlbHttpsIngress` | `AWS::EC2::SecurityGroupIngress` | CreateNlb | VPC CIDR → :8787 |
 | `NlbDcvIngress` | `AWS::EC2::SecurityGroupIngress` | CreateNlb | VPC CIDR → :8443 |

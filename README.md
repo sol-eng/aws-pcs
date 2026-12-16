@@ -85,7 +85,7 @@ Deployed in this order:
 | `COMPUTE_SESSION_VERSION` | No | Version of the `rsw-session-multi-<version>.sqsh` image that compute/GPU nodes mount (default: `PWB_VERSION`). Lets you move compute nodes to a new image without changing the login nodes |
 | `AWS_REGION` | No | Defaults to `us-east-1`. PCS available in: us-east-1, us-east-2, us-west-2, eu-central-1, eu-west-1, ap-northeast-1 |
 | `STACK_NAME` | No | Defaults to `hpc-cluster`. Used as prefix for all stack and resource names |
-| `SECURITY_GROUP_ID` | No | Existing SG (created if omitted, must allow self-ingress) |
+| `SECURITY_GROUP_ID` | No | Existing SG (created if omitted, must allow all traffic to and from itself, i.e. self-ingress and self-egress; EFA needs both) |
 | `CERTIFICATE_ARN` | No | ACM cert ARN to enable NLB with TLS termination |
 | `CONFIG_BUCKET` | Yes (in practice) | S3 bucket holding the Posit Workbench config files. `run.sh` also uploads `scripts/` to `s3://$CONFIG_BUCKET/pcs-scripts/<cluster-name>/`, which login nodes fetch at boot. Without it the squashfs build fails and the Slurm CLI filter is not enabled |
 | `CONFIG_PREFIX` | No | S3 key prefix for configs (`run.sh` sets `config/rstudio`; the template's own default is `rstudio/config`) |

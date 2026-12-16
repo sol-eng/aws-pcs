@@ -197,6 +197,25 @@ Resources:
           !Ref ExistingSecurityGroupId,
         ]
 
+  # EFA's OS-bypass (SRD) traffic is only allowed by a rule that references the SG itself, in both
+  # directions: the 0.0.0.0/0 egress rule above is not enough (fi_pingpong hangs without this)
+  SecurityGroupSelfEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId:
+        !If [
+          CreateSecurityGroup,
+          !GetAtt ClusterSecurityGroup.GroupId,
+          !Ref ExistingSecurityGroupId,
+        ]
+      IpProtocol: "-1"
+      DestinationSecurityGroupId:
+        !If [
+          CreateSecurityGroup,
+          !GetAtt ClusterSecurityGroup.GroupId,
+          !Ref ExistingSecurityGroupId,
+        ]
+
   # --- NLB health check ingress (conditional) ---
 
   NlbSshIngress:
@@ -893,7 +912,7 @@ Resources:
       LaunchTemplateData:
         InstanceType: c6i.32xlarge
         # EFA interface: the security group goes here (it can't be combined with top-level
-        # SecurityGroupIds). The SG's self-ingress (all traffic) and all-egress rules satisfy EFA.
+        # SecurityGroupIds). The SG's self-referencing ingress AND egress rules (all traffic) are required by EFA.
         NetworkInterfaces:
           - DeviceIndex: 0
             InterfaceType: efa
@@ -1124,6 +1143,7 @@ Resources:
 
   EfaNodeGroup:
     Type: AWS::PCS::ComputeNodeGroup
+    DependsOn: SecurityGroupSelfEgress
     Properties:
       Name: efa-nodes-c6i
       ClusterId: !GetAtt PcsCluster.Id
