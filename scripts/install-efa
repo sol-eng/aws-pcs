@@ -1,0 +1,36 @@
+#!/bin/bash
+# Make sure the EFA driver and libfabric EFA provider are usable on an EFA compute node.
+# Called from the efa node group's UserData (fetched from S3 like the other helpers).
+# Idempotent: does nothing when the base AMI already ships a working EFA stack.
+set -euo pipefail
+
+export PATH=/opt/amazon/efa/bin:$PATH
+
+efa_ok() {
+  [ -e /sys/class/infiniband/efa_0 ] || ls /sys/class/infiniband/ 2>/dev/null | grep -q '^efa' || return 1
+  command -v fi_info >/dev/null 2>&1 && fi_info -p efa >/dev/null 2>&1
+}
+
+if ! efa_ok; then
+  echo "EFA stack not usable, running the EFA installer..."
+  WORK=$(mktemp -d)
+  trap 'rm -rf "$WORK"' EXIT
+  for attempt in 1 2 3; do
+    curl -fsSL https://efa-installer.amazonaws.com/aws-efa-installer-latest.tar.gz | tar -xz -C "$WORK" && break
+    echo "EFA installer download failed (attempt $attempt), retrying in 10s..."
+    sleep 10
+  done
+  # No GPUDirect (-g not given); the installer also configures unlimited memlock
+  DEBIAN_FRONTEND=noninteractive "$WORK"/aws-efa-installer/efa_installer.sh -y
+  modprobe efa || true
+fi
+
+# Registered (pinned) memory must not be capped, or libfabric/MPI fail to register buffers
+printf '%s\n' '* soft memlock unlimited' '* hard memlock unlimited' > /etc/security/limits.d/99-efa-memlock.conf
+
+if efa_ok; then
+  echo "EFA OK: $(fi_info -p efa 2>/dev/null | head -n 3 | tr '\n' ' ')"
+else
+  echo "WARNING: fi_info -p efa failed; EFA is not usable on this node" >&2
+  exit 1
+fi

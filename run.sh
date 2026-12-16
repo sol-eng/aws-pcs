@@ -4,7 +4,7 @@ set -euo pipefail
 # Configuration (credentials, VPC/subnets, versions, buckets) lives in .env next to this
 # script (gitignored). It must export: VPC_ID SUBNET_ID1 SUBNET_ID2 DB_PASSWORD AWS_REGION
 # CERTIFICATE_ARN STACK_NAME PWB_LICENSE PWB_VERSION PWB_VERSION_SHORT CONFIG_BUCKET CONFIG_PREFIX
-# Optional: SECURITY_GROUP_ID MAX_GPU_NODES CFN_BUCKET COMPUTE_SESSION_VERSION
+# Optional: SECURITY_GROUP_ID MAX_GPU_NODES MAX_EFA_NODES CFN_BUCKET COMPUTE_SESSION_VERSION
 ENV_FILE="$(dirname "$0")/.env"
 if [ ! -f "$ENV_FILE" ]; then
   echo "ERROR: ${ENV_FILE} not found; create it with the variables listed at the top of run.sh" >&2
@@ -89,6 +89,7 @@ OVERRIDES="${OVERRIDES} VpcCidr=${VPC_CIDR}"
 [ -n "${PWB_VERSION_SHORT:-}" ] && OVERRIDES="${OVERRIDES} PwbVersionShort=${PWB_VERSION_SHORT}"
 [ -n "${COMPUTE_SESSION_VERSION:-}" ] && OVERRIDES="${OVERRIDES} ComputeSessionVersion=${COMPUTE_SESSION_VERSION}"
 [ -n "${MAX_GPU_NODES:-}" ] && OVERRIDES="${OVERRIDES} MaxGpuNodes=${MAX_GPU_NODES}"
+[ -n "${MAX_EFA_NODES:-}" ] && OVERRIDES="${OVERRIDES} MaxEfaNodes=${MAX_EFA_NODES}"
 
 # Template exceeds the 51,200-byte inline limit, so deploy stages it in S3. The bucket must be
 # in the stack's region (deploy builds the URL from the regional endpoint), so CONFIG_BUCKET

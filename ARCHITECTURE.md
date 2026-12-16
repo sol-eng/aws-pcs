@@ -58,7 +58,7 @@ Detailed architecture of the AWS PCS HPC environment including all CloudFormatio
 │                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
-GPU nodes (0-`MaxGpuNodes`, default 2, g4dn.xlarge, queue `gpu`) are launched into the same two subnets as compute nodes and are not drawn above.
+GPU nodes (0-`MaxGpuNodes`, default 2, g4dn.xlarge, queue `gpu`) are launched into the same two subnets as compute nodes and are not drawn above. EFA nodes (0-`MaxEfaNodes`, default 2, c5n.9xlarge, queue `efa`) are launched into the first subnet only (cluster placement group + EFA) and are not drawn either.
 
 External Services (conditional on CertificateArn — deployed within pcs-cluster.yaml):
 ┌──────────────────┐   ┌──────────────────┐   ┌──────────────────────────────────────────┐
@@ -144,12 +144,16 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 | `LoginLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | t3.large, UserData |
 | `ComputeLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | m7a.xlarge, UserData |
 | `GpuLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | g4dn.xlarge, compute UserData + OpenCL/CUDA setup |
+| `EfaPlacementGroup` | `AWS::EC2::PlacementGroup` | — | `cluster` strategy for the EFA nodes |
+| `EfaLaunchTemplate` | `AWS::EC2::LaunchTemplate` | — | c5n.9xlarge, EFA network interface + placement group, compute UserData + `install-efa` |
 | `PcsCluster` | `AWS::PCS::Cluster` | — | Slurm 25.11, SMALL, CR_CPU_Memory, accounting, CLI filter |
 | `LoginNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | 2x static, both subnets |
 | `ComputeNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `compute-nodes-m7a`, 0-`MaxComputeNodes` (default 10) dynamic, RealMemory 14800 |
 | `GpuNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `gpu-nodes-g4dn`, 0-`MaxGpuNodes` (default 2) dynamic, RealMemory 14800 |
+| `EfaNodeGroup` | `AWS::PCS::ComputeNodeGroup` | — | `efa-nodes-c5n`, 0-`MaxEfaNodes` (default 2) dynamic, first subnet only, RealMemory 92000 |
 | `ComputeQueue` | `AWS::PCS::Queue` | — | `compute` queue, default partition |
 | `GpuQueue` | `AWS::PCS::Queue` | — | `gpu` queue (jobs are routed here by the CLI filter) |
+| `EfaQueue` | `AWS::PCS::Queue` | — | `efa` queue (submit with `-p efa`) |
 | `NetworkLoadBalancer` | `AWS::ElasticLoadBalancingV2::LoadBalancer` | CreateNlb | Internal NLB, both subnets |
 | `SshTargetGroup` | `AWS::ElasticLoadBalancingV2::TargetGroup` | CreateNlb | IP type, port 22, TCP health, source_ip sticky |
 | `HttpsTargetGroup` | `AWS::ElasticLoadBalancingV2::TargetGroup` | CreateNlb | IP type, port 8787, HTTP health (302), source_ip sticky |
@@ -166,7 +170,7 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 #### Key Dependencies
 
 - `PcsCluster` → `DependsOn: SecurityGroupSelfIngress` (SG rule must exist before PCS validates)
-- `LoginNodeGroup` / `ComputeNodeGroup` / `GpuNodeGroup` → implicitly depend on `PcsCluster`
+- `LoginNodeGroup` / `ComputeNodeGroup` / `GpuNodeGroup` / `EfaNodeGroup` → implicitly depend on `PcsCluster`
 - `EfsMountTarget1/2` → must exist before nodes boot (UserData mounts EFS)
 
 #### Outputs
@@ -185,7 +189,7 @@ Core stack. Creates all compute infrastructure and optionally adds NLB + RDS con
 
 ### PCS Cluster Security Group
 
-Attached to all PCS nodes (login, compute and GPU).
+Attached to all PCS nodes (login, compute, GPU and EFA).
 
 | Rule | Protocol | Port | Source/Dest | Purpose |
 |------|----------|------|-------------|---------|
@@ -235,7 +239,7 @@ Login Nodes
     ├──── Slurm protocol ───→ PCS Cluster head node (job scheduling)
     └──── Slurm protocol ───→ Compute Nodes (via SG self-ingress)
 
-Compute and GPU Nodes
+Compute, GPU and EFA Nodes
     │
     ├──── :2049 (NFS) ──────→ EFS (/home, /opt/shared)
     └──── Slurm protocol ───→ PCS Cluster head node (job scheduling)
@@ -371,6 +375,13 @@ GPU nodes (log `/var/log/pcs-gpu-init.log`) run the same steps, plus:
  13. Install OpenCL ICD loader and clinfo, register /etc/OpenCL/vendors/nvidia.icd
  14. Write /etc/profile.d/cuda.sh (CUDA on PATH / LD_LIBRARY_PATH)
  15. nvidia-smi sanity check (the driver and CUDA come from the base AMI)
+```
+
+EFA nodes (log `/var/log/pcs-efa-init.log`) run steps 1-12, plus:
+
+```
+ 13. Fetch scripts/install-efa from S3 and run it: verify the EFA driver + libfabric (fi_info -p efa),
+     run the EFA installer if missing, set unlimited memlock. Failures only log a WARNING.
 ```
 
 ---
