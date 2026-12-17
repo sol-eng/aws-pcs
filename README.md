@@ -126,6 +126,7 @@ Instance identifier: `<rds-stack-name>-postgres`, i.e. `<name>-rds-postgres` (e.
 - Posit Workbench on port 8787
 - Amazon DCV (XFCE desktop) on port 8443
 - Helper scripts (`scripts/`) are fetched from S3 at boot (PCS rejects user data of 13384 bytes or more, so logic lives there rather than inline)
+- All nodes build and enable the [cc-tmpfs_mounts](https://github.com/ComputeCanada/spank-cc-tmpfs_mounts) SPANK plugin (`scripts/install-spank-tmpfs-mounts`, pinned commit): each job gets a private `/tmp`, `/dev/shm` and `/var/tmp`, removed when the job ends; `$SLURM_TMPDIR` points to `/localscratch/<user>.<jobid>.<restart>`
 - All nodes copy `cli_filter.lua` from S3 to `/opt/shared/slurm/` (atomically, since every `sbatch`/`srun` fails if it is missing)
 - The squashfs image is built by `scripts/build-session-squashfs` in a background systemd unit (`pwb-build-squashfs`, log `/var/log/pcs-squashfs-build.log`), started early in boot, with a lock on EFS so only one node builds. It streams the multi-platform session tarball and runs `pwb-platform-shims` to add `bin/<name>` dispatch wrappers
 - First node syncs S3 config to EFS, generates crypto keys and creates the `pwb_audit` DB

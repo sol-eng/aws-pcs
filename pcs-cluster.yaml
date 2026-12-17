@@ -507,6 +507,14 @@ Resources:
               https://download2.rstudio.org/server/jammy/amd64/rstudio-workbench-${PwbVersionShort}-amd64.deb
             apt-get install -y /tmp/rstudio-workbench.deb
 
+            # SPANK plugin giving every job a private /tmp, /dev/shm and /var/tmp (scripts/install-spank-tmpfs-mounts).
+            # Never fail the bootstrap on it: without the plugin jobs just run unisolated; see the log.
+            if aws s3 cp "s3://${ConfigBucket}/pcs-scripts/${ClusterName}/install-spank-tmpfs-mounts" /usr/local/sbin/install-spank-tmpfs-mounts; then
+              bash /usr/local/sbin/install-spank-tmpfs-mounts || echo "WARNING: install-spank-tmpfs-mounts failed, no per-job /tmp"
+            else
+              echo "WARNING: could not fetch install-spank-tmpfs-mounts from S3 (ConfigBucket unset?)"
+            fi
+
             # Ensure rstudio-launcher sources Slurm environment
             mkdir -p /etc/systemd/system/rstudio-launcher.service.d
             printf '%s\n' \
@@ -793,6 +801,14 @@ Resources:
 
             # Make sure system dependencies for session components are there 
             apt-get install -y curl libcurl4-gnutls-dev libssl-dev libpq5 rrdtool libxml2-dev
+
+            # SPANK plugin giving every job a private /tmp, /dev/shm and /var/tmp (scripts/install-spank-tmpfs-mounts).
+            # Never fail the bootstrap on it: without the plugin jobs just run unisolated; see the log.
+            if aws s3 cp "s3://${ConfigBucket}/pcs-scripts/${ClusterName}/install-spank-tmpfs-mounts" /usr/local/sbin/install-spank-tmpfs-mounts; then
+              bash /usr/local/sbin/install-spank-tmpfs-mounts || echo "WARNING: install-spank-tmpfs-mounts failed, no per-job /tmp"
+            else
+              echo "WARNING: could not fetch install-spank-tmpfs-mounts from S3 (ConfigBucket unset?)"
+            fi
             echo "Compute node bootstrap complete."
             --==BOUNDARY==--
 
@@ -889,6 +905,14 @@ Resources:
 
             # Make sure system dependencies for session components are there 
             apt-get install -y curl libcurl4-gnutls-dev libssl-dev libpq5 rrdtool libxml2-dev
+
+            # SPANK plugin giving every job a private /tmp, /dev/shm and /var/tmp (scripts/install-spank-tmpfs-mounts).
+            # Never fail the bootstrap on it: without the plugin jobs just run unisolated; see the log.
+            if aws s3 cp "s3://${ConfigBucket}/pcs-scripts/${ClusterName}/install-spank-tmpfs-mounts" /usr/local/sbin/install-spank-tmpfs-mounts; then
+              bash /usr/local/sbin/install-spank-tmpfs-mounts || echo "WARNING: install-spank-tmpfs-mounts failed, no per-job /tmp"
+            else
+              echo "WARNING: could not fetch install-spank-tmpfs-mounts from S3 (ConfigBucket unset?)"
+            fi
 
             # GPU: NVIDIA driver and CUDA toolkit come with the DLAMI base AMI;
             # add the OpenCL ICD loader and register the NVIDIA vendor ICD
@@ -1010,6 +1034,14 @@ Resources:
             # Make sure system dependencies for session components are there 
             apt-get install -y curl libcurl4-gnutls-dev libssl-dev libpq5 rrdtool libxml2-dev
 
+            # SPANK plugin giving every job a private /tmp, /dev/shm and /var/tmp (scripts/install-spank-tmpfs-mounts).
+            # Never fail the bootstrap on it: without the plugin jobs just run unisolated; see the log.
+            if aws s3 cp "s3://${ConfigBucket}/pcs-scripts/${ClusterName}/install-spank-tmpfs-mounts" /usr/local/sbin/install-spank-tmpfs-mounts; then
+              bash /usr/local/sbin/install-spank-tmpfs-mounts || echo "WARNING: install-spank-tmpfs-mounts failed, no per-job /tmp"
+            else
+              echo "WARNING: could not fetch install-spank-tmpfs-mounts from S3 (ConfigBucket unset?)"
+            fi
+
             # EFA: the driver/libfabric normally come with the base AMI; scripts/install-efa
             # verifies that and runs the EFA installer when they don't. Never fail the bootstrap
             # on it (a blocked/failed UserData breaks PCS registration); check the log instead.
@@ -1126,6 +1158,14 @@ Resources:
 
             # Make sure system dependencies for session components are there 
             apt-get install -y curl libcurl4-gnutls-dev libssl-dev libpq5 rrdtool libxml2-dev
+
+            # SPANK plugin giving every job a private /tmp, /dev/shm and /var/tmp (scripts/install-spank-tmpfs-mounts).
+            # Never fail the bootstrap on it: without the plugin jobs just run unisolated; see the log.
+            if aws s3 cp "s3://${ConfigBucket}/pcs-scripts/${ClusterName}/install-spank-tmpfs-mounts" /usr/local/sbin/install-spank-tmpfs-mounts; then
+              bash /usr/local/sbin/install-spank-tmpfs-mounts || echo "WARNING: install-spank-tmpfs-mounts failed, no per-job /tmp"
+            else
+              echo "WARNING: could not fetch install-spank-tmpfs-mounts from S3 (ConfigBucket unset?)"
+            fi
 
             # EFA: the driver/libfabric normally come with the base AMI; scripts/install-efa
             # verifies that and runs the EFA installer when they don't. Never fail the bootstrap

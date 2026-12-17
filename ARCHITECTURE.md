@@ -493,4 +493,4 @@ Login Node: /etc/rstudio/
     └── audit-database.conf (generated dynamically from RDS params)
 ```
 
-Helper scripts follow a separate path: `run.sh` uploads `scripts/` to `s3://<CONFIG_BUCKET>/pcs-scripts/<cluster-name>/`, and login nodes download `cli_filter.lua`, `build-session-squashfs`, `pwb-platform-shims` and `pwb-prune-nodes` at boot. They live outside the inline UserData because PCS rejects launch templates whose decoded user data is 13384 bytes or more.
+Helper scripts follow a separate path: `run.sh` uploads `scripts/` to `s3://<CONFIG_BUCKET>/pcs-scripts/<cluster-name>/`, and login nodes download `cli_filter.lua`, `build-session-squashfs`, `pwb-platform-shims` and `pwb-prune-nodes` at boot, and every node type (login, compute, gpu, efa, efa-light) downloads `install-spank-tmpfs-mounts`, which builds the cc-tmpfs_mounts SPANK plugin and writes its config to `/etc/aws/pcs/scheduler/slurm-<ver>/plugstack.conf.d/`. They live outside the inline UserData because PCS rejects launch templates whose decoded user data is 13384 bytes or more.

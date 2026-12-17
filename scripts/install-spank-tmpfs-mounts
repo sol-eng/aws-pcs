@@ -1,0 +1,75 @@
+#!/bin/bash
+# Build and enable the cc-tmpfs_mounts SPANK plugin (https://github.com/ComputeCanada/spank-cc-tmpfs_mounts):
+# every job gets a private mount namespace in which /tmp, /dev/shm and /var/tmp are per-job directories
+# that are removed again by the job epilog. Called from the UserData of every node type (login, compute,
+# gpu, efa, efa-light), fetched from S3 like the other helpers.
+#
+# Why every node: Slurm loads the plugin from each node's *local* plugstack config. slurmd does the real
+# work (mounts happen only on compute nodes), but sbatch/srun on the login nodes also load the plugin
+# (to parse its options), and a `required` plugin that can't be loaded makes them fail.
+#
+# Idempotent. Each version's plugstack config is written after its .so is in place, so a failed
+# build leaves the node without the plugin (jobs run unisolated) rather than with a broken `required` line.
+set -euo pipefail
+
+# Pinned: master as of 2023-03-27 ("Bump version in spec file"). Bump deliberately, after reading the diff:
+# the plugin runs as root in slurmd.
+PLUGIN_COMMIT=11816e5f7966980c287c0a40ed431c797a2ec1e8
+PLUGIN_NAME=cc-tmpfs_mounts
+
+# Per-job dirs live under TARGET (must exist, and must NOT be one of the bindself paths: SLURM_TMPDIR points
+# there, so it has to stay reachable after /tmp is bind-mounted over). /tmp and /dev/shm each get their own
+# per-job subdirectory bind-mounted over them; /var/tmp is bound to the per-job dir in TARGET.
+TARGET=/localscratch
+PLUGIN_ARGS="bindself=/tmp bindself=/dev/shm target=${TARGET} bind=/var/tmp"
+
+# The AMI ships several Slurm versions side by side (/opt/aws/pcs/scheduler/slurm-<major.minor>), and plugins
+# and their configs are per version. Which one the cluster uses is not knowable at UserData time: before the
+# PCS agent registers the node, `sinfo -V` and /etc/profile.d/slurm.sh point at the newest version on the
+# AMI, not at the cluster's (25.11 vs 26.05 happened). So build and enable it for every installed version;
+# the extra ones are inert, and a cluster Slurm version bump then needs no change here.
+VERSIONS=$(ls -d /opt/aws/pcs/scheduler/slurm-* 2>/dev/null | sed 's/.*slurm-//' | sort -V || true)
+[ -n "$VERSIONS" ] || { echo "ERROR: no Slurm installation under /opt/aws/pcs/scheduler" >&2; exit 1; }
+
+# Build tools (the PCS base AMI normally has them; apt only if not). The caller has run apt-get update.
+if ! command -v gcc >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=300 build-essential
+fi
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/src"
+for attempt in 1 2 3; do
+  curl -fsSL "https://github.com/ComputeCanada/spank-cc-tmpfs_mounts/archive/${PLUGIN_COMMIT}.tar.gz" \
+    | tar -xz -C "$WORK/src" --strip-components=1 && break
+  echo "plugin download failed (attempt $attempt), retrying in 10s..."
+  rm -rf "${WORK:?}/src"/* 2>/dev/null || true
+  sleep 10
+done
+[ -f "$WORK/src/${PLUGIN_NAME}.c" ] || { echo "ERROR: plugin source download failed" >&2; exit 1; }
+
+mkdir -p "$TARGET"
+chmod 0755 "$TARGET"
+
+for SLURM_VERSION in $VERSIONS; do
+  SLURM_INC=/opt/aws/pcs/scheduler/slurm-${SLURM_VERSION}/include
+  PLUGIN_DIR=/usr/local/lib/slurm-spank/slurm-${SLURM_VERSION}
+  CONF_DIR=/etc/aws/pcs/scheduler/slurm-${SLURM_VERSION}/plugstack.conf.d
+  [ -f "$SLURM_INC/slurm/spank.h" ] || { echo "ERROR: $SLURM_INC/slurm/spank.h not found" >&2; exit 1; }
+
+  # Separate build tree per version (the object file would otherwise be reused)
+  cp -r "$WORK/src" "$WORK/build-${SLURM_VERSION}"
+  (cd "$WORK/build-${SLURM_VERSION}" && CPPFLAGS="-I${SLURM_INC}" make)
+
+  # Atomic .so install (a slurmd/sbatch must never see a half-copied file)
+  mkdir -p "$PLUGIN_DIR" "$CONF_DIR"
+  chmod 0755 "$CONF_DIR"
+  install -m 0755 "$WORK/build-${SLURM_VERSION}/${PLUGIN_NAME}.so" "$PLUGIN_DIR/.${PLUGIN_NAME}.so.new"
+  mv -f "$PLUGIN_DIR/.${PLUGIN_NAME}.so.new" "$PLUGIN_DIR/${PLUGIN_NAME}.so"
+
+  # Enable it, last. The temp name doesn't match the *.conf include glob.
+  printf '%s\n' "required ${PLUGIN_DIR}/${PLUGIN_NAME}.so ${PLUGIN_ARGS}" > "$CONF_DIR/.${PLUGIN_NAME}.conf.new"
+  chmod 0644 "$CONF_DIR/.${PLUGIN_NAME}.conf.new"
+  mv -f "$CONF_DIR/.${PLUGIN_NAME}.conf.new" "$CONF_DIR/${PLUGIN_NAME}.conf"
+  echo "SPANK plugin ${PLUGIN_NAME} enabled for Slurm ${SLURM_VERSION}: $(cat "$CONF_DIR/${PLUGIN_NAME}.conf")"
+done
